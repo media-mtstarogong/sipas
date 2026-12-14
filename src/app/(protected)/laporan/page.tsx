@@ -193,6 +193,7 @@ async function HubReportContent({ searchParams }: HubReportPageProps) {
       printedAtLabel={formatJakartaDateTime(new Date())}
       printedByName={auth.user.profile.full_name}
       reportData={reportData}
+      isAdmin={auth.user.profile.role === 'admin'}
     />
   );
 }

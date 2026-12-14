@@ -192,6 +192,7 @@ async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
       totalRecorded={totalRecorded}
       attendancePercent={attendancePercent}
       dailyRows={dailyRows}
+      isAdmin={auth.user.profile.role === 'admin'}
     />
   );
 }

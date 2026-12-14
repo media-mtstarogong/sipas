@@ -1,6 +1,7 @@
 'use client';
 
-import { FileSpreadsheet, FileText, UserSearch } from 'lucide-react';
+import { FileSpreadsheet, FileText, Trash2, UserSearch } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTransition } from 'react';
 import { ReportPrintKop } from '@/components/reports/ReportPrintKop';
@@ -47,6 +48,7 @@ interface StudentDetailReportViewProps {
   totalRecorded: number;
   attendancePercent: number | null;
   dailyRows: StudentDailyHistoryRow[];
+  isAdmin?: boolean;
 }
 
 export function StudentDetailReportView({
@@ -62,6 +64,7 @@ export function StudentDetailReportView({
   totalRecorded,
   attendancePercent,
   dailyRows,
+  isAdmin = false,
 }: StudentDetailReportViewProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -149,6 +152,15 @@ export function StudentDetailReportView({
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {isAdmin ? (
+            <Link
+              href="/absensi/hapus"
+              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Presensi
+            </Link>
+          ) : null}
           <button
             type="button"
             disabled={!selectedStudent}

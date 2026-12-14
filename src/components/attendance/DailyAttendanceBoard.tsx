@@ -9,13 +9,17 @@ import {
   Pencil,
   Save,
   Search,
+  Trash2,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState, useTransition, type FormEvent } from 'react';
 import {
   correctFinalAttendanceRecordAction,
+  deleteAttendanceScopeAction,
+  deleteSingleAttendanceRecordAction,
   finalizeAttendanceSessionAction,
   saveDraftAttendanceAction,
   takeOverSubstituteSessionAction,
@@ -128,6 +132,21 @@ export function DailyAttendanceBoard({
   const [correctNotes, setCorrectNotes] = useState('');
   const [correctReason, setCorrectReason] = useState('');
   const [correctError, setCorrectError] = useState<string | null>(null);
+
+  // Modal Hapus 1 Catatan Siswa (Khusus Admin)
+  const [deleteRecordTarget, setDeleteRecordTarget] =
+    useState<AttendanceStudentRow | null>(null);
+  const [deleteRecordReason, setDeleteRecordReason] = useState('');
+  const [deleteRecordError, setDeleteRecordError] = useState<string | null>(
+    null
+  );
+
+  // Modal Hapus Seluruh Sesi Hari Ini (Khusus Admin)
+  const [deleteSessionOpen, setDeleteSessionOpen] = useState(false);
+  const [deleteSessionReason, setDeleteSessionReason] = useState('');
+  const [deleteSessionError, setDeleteSessionError] = useState<string | null>(
+    null
+  );
 
   // Sinkronkan state lokal ketika server merender props baru
   const [lastPropSignature, setLastPropSignature] = useState(
@@ -395,6 +414,54 @@ export function DailyAttendanceBoard({
     }
   }
 
+  async function handleSubmitDeleteRecord(event: FormEvent) {
+    event.preventDefault();
+    if (!deleteRecordTarget?.recordId) return;
+    setDeleteRecordError(null);
+    setBusy(true);
+    try {
+      const res = await deleteSingleAttendanceRecordAction({
+        recordId: deleteRecordTarget.recordId,
+        reason: deleteRecordReason,
+      });
+      if (!res.ok) {
+        setDeleteRecordError(res.message);
+        return;
+      }
+      setDeleteRecordTarget(null);
+      setDeleteRecordReason('');
+      setFeedback({ variant: 'success', message: res.message });
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSubmitDeleteTodaySession(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedClassId) return;
+    setDeleteSessionError(null);
+    setBusy(true);
+    try {
+      const res = await deleteAttendanceScopeAction({
+        startDate: selectedDate,
+        endDate: selectedDate,
+        classId: selectedClassId,
+        reason: deleteSessionReason,
+      });
+      if (!res.ok) {
+        setDeleteSessionError(res.message);
+        return;
+      }
+      setDeleteSessionOpen(false);
+      setDeleteSessionReason('');
+      setFeedback({ variant: 'success', message: res.message });
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -409,22 +476,33 @@ export function DailyAttendanceBoard({
           </p>
         </div>
 
-        {canSubstituteTakeover && allClassesForSubstitute.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSubClassId(
-                selectedClassId || allClassesForSubstitute[0]?.id || ''
-              );
-              setSubError(null);
-              setSubstituteModalOpen(true);
-            }}
-            className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-900 transition hover:bg-amber-100"
-          >
-            <UserPlus className="h-4 w-4" />
-            Ambil Alih Guru Pengganti
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin ? (
+            <Link
+              href="/absensi/hapus"
+              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-800 transition hover:bg-rose-100"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Presensi (Harian/Bulanan/Semester)
+            </Link>
+          ) : null}
+          {canSubstituteTakeover && allClassesForSubstitute.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSubClassId(
+                  selectedClassId || allClassesForSubstitute[0]?.id || ''
+                );
+                setSubError(null);
+                setSubstituteModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-900 transition hover:bg-amber-100"
+            >
+              <UserPlus className="h-4 w-4" />
+              Ambil Alih Guru Pengganti
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* Selector Tanggal & Kelas */}
@@ -468,7 +546,7 @@ export function DailyAttendanceBoard({
           </select>
         </div>
 
-        <div className="flex flex-col justify-end sm:col-span-3">
+        <div className="flex flex-col justify-end gap-2 sm:col-span-3">
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
             <span className="text-slate-500">Status Sesi: </span>
             {sessionInfo?.sessionStatus === 'finalized' ? (
@@ -484,6 +562,20 @@ export function DailyAttendanceBoard({
               </span>
             )}
           </div>
+          {isAdmin && sessionInfo ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteSessionReason('');
+                setDeleteSessionError(null);
+                setDeleteSessionOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Hapus Sesi Hari Ini
+            </button>
+          ) : null}
         </div>
       </section>
 
@@ -675,8 +767,8 @@ export function DailyAttendanceBoard({
                       <th className="px-4 py-3">NIS & Nama Siswa</th>
                       <th className="px-4 py-3">Status Kehadiran</th>
                       <th className="px-4 py-3">Catatan</th>
-                      {isAdmin && sessionInfo?.sessionStatus === 'finalized' ? (
-                        <th className="px-4 py-3 text-right">Koreksi</th>
+                      {isAdmin && sessionInfo ? (
+                        <th className="px-4 py-3 text-right">Aksi Admin</th>
                       ) : null}
                     </tr>
                   </thead>
@@ -767,17 +859,34 @@ export function DailyAttendanceBoard({
                           )}
                         </td>
 
-                        {isAdmin && sessionInfo?.sessionStatus === 'finalized' ? (
+                        {isAdmin && sessionInfo ? (
                           <td className="px-4 py-3 text-right">
                             {row.recordId ? (
-                              <button
-                                type="button"
-                                onClick={() => openCorrectionModal(row)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                                Koreksi
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                {sessionInfo.sessionStatus === 'finalized' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openCorrectionModal(row)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                    Koreksi
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteRecordTarget(row);
+                                    setDeleteRecordReason('');
+                                    setDeleteRecordError(null);
+                                  }}
+                                  title="Hapus catatan presensi siswa ini"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Hapus
+                                </button>
+                              </div>
                             ) : null}
                           </td>
                         ) : null}
@@ -989,6 +1098,124 @@ export function DailyAttendanceBoard({
               className="rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-60"
             >
               {busy ? 'Menyimpan...' : 'Simpan Koreksi'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Hapus Catatan Presensi 1 Siswa (Khusus Admin) */}
+      <Modal
+        open={Boolean(deleteRecordTarget)}
+        onClose={() => !busy && setDeleteRecordTarget(null)}
+        title={`Hapus Presensi Siswa: ${deleteRecordTarget?.fullName ?? ''}`}
+        subtitle="Catatan presensi siswa ini pada sesi tanggal terpilih akan dihapus sehingga statusnya kembali ke Belum Diabsen. Tercatat di audit log."
+        maxWidth="md"
+      >
+        <form onSubmit={handleSubmitDeleteRecord} className="space-y-4">
+          {deleteRecordError ? (
+            <Alert variant="error">{deleteRecordError}</Alert>
+          ) : null}
+
+          <Alert variant="warning">
+            <div className="flex items-center gap-2 text-xs">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Status saat ini:{' '}
+                <strong>{deleteRecordTarget?.status ?? '—'}</strong> • Tanggal{' '}
+                <strong>{selectedDate}</strong>
+              </span>
+            </div>
+          </Alert>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700">
+              Alasan Penghapusan <span className="text-rose-600">*</span>
+            </label>
+            <textarea
+              required
+              rows={3}
+              value={deleteRecordReason}
+              onChange={(event) => setDeleteRecordReason(event.target.value)}
+              placeholder="Contoh: Salah pindai QR / salah pilih siswa saat presensi."
+              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleteRecordTarget(null)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              {busy ? 'Menghapus...' : 'Ya, Hapus Catatan'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Hapus Seluruh Sesi Hari Ini (Khusus Admin) */}
+      <Modal
+        open={deleteSessionOpen}
+        onClose={() => !busy && setDeleteSessionOpen(false)}
+        title={`Hapus Sesi Presensi Kelas ${activeClass?.class_name ?? ''}`}
+        subtitle={`Tanggal ${selectedDate}. Seluruh catatan siswa pada sesi ini akan ikut dihapus agar tanggal ini kembali bersih.`}
+        maxWidth="md"
+      >
+        <form onSubmit={handleSubmitDeleteTodaySession} className="space-y-4">
+          {deleteSessionError ? (
+            <Alert variant="error">{deleteSessionError}</Alert>
+          ) : null}
+
+          <Alert variant="warning">
+            <div className="flex items-center gap-2 text-xs">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Tindakan ini menghapus sesi{' '}
+                <strong>
+                  {sessionInfo?.sessionStatus === 'finalized' ? 'Final' : 'Draft'}
+                </strong>{' '}
+                beserta semua catatan presensinya pada tanggal tersebut.
+              </span>
+            </div>
+          </Alert>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700">
+              Alasan Penghapusan Sesi <span className="text-rose-600">*</span>
+            </label>
+            <textarea
+              required
+              rows={3}
+              value={deleteSessionReason}
+              onChange={(event) => setDeleteSessionReason(event.target.value)}
+              placeholder="Contoh: Guru salah input pada hari libur sekolah / salah memilih tanggal."
+              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleteSessionOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-xl bg-rose-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+            >
+              {busy ? 'Menghapus...' : 'Ya, Hapus Sesi Ini'}
             </button>
           </div>
         </form>

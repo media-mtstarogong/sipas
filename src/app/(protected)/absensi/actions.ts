@@ -361,16 +361,212 @@ export async function correctFinalAttendanceRecordAction(params: {
     };
   }
 
-  revalidatePath('/absensi');
-  revalidatePath('/dashboard');
-  revalidatePath('/laporan');
-  revalidatePath('/laporan/bulanan');
-  revalidatePath('/laporan/semester');
-  revalidatePath('/laporan/detail-siswa');
+  revalidateAttendanceRelatedPaths();
 
   return {
     ok: true,
     message:
       'Koreksi presensi final berhasil disimpan dan tercatat pada audit log.',
+  };
+}
+
+function revalidateAttendanceRelatedPaths() {
+  revalidatePath('/absensi');
+  revalidatePath('/absensi/hapus');
+  revalidatePath('/dashboard');
+  revalidatePath('/laporan');
+  revalidatePath('/laporan/bulanan');
+  revalidatePath('/laporan/semester');
+  revalidatePath('/laporan/detail-siswa');
+}
+
+export async function deleteSingleAttendanceRecordAction(params: {
+  recordId: string;
+  reason: string;
+}): Promise<AttendanceActionResult> {
+  const adminAuth = await verifyServerAdmin();
+  if (!adminAuth.ok) {
+    return { ok: false, message: adminAuth.message };
+  }
+
+  if (!isValidUuid(params.recordId)) {
+    return { ok: false, message: 'ID catatan presensi tidak valid.' };
+  }
+
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      message: 'Alasan penghapusan wajib diisi minimal 3 karakter.',
+    };
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc('admin_delete_single_attendance_record', {
+    p_record_id: params.recordId,
+    p_reason: cleanReason,
+  });
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal menghapus catatan presensi: ${error.message}`,
+    };
+  }
+
+  revalidateAttendanceRelatedPaths();
+
+  return {
+    ok: true,
+    message:
+      'Catatan presensi siswa berhasil dihapus (status kembali ke Belum Diabsen) dan tercatat pada audit log.',
+  };
+}
+
+export interface DeleteScopePreviewResult {
+  ok: boolean;
+  message?: string;
+  recordCount: number;
+  sessionCount: number;
+}
+
+export async function previewDeleteAttendanceScopeAction(params: {
+  startDate: string;
+  endDate: string;
+  classId?: string | null;
+  studentId?: string | null;
+}): Promise<DeleteScopePreviewResult> {
+  const adminAuth = await verifyServerAdmin();
+  if (!adminAuth.ok) {
+    return { ok: false, message: adminAuth.message, recordCount: 0, sessionCount: 0 };
+  }
+
+  if (!ISO_DATE_RE.test(params.startDate) || !ISO_DATE_RE.test(params.endDate)) {
+    return {
+      ok: false,
+      message: 'Format tanggal mulai / akhir tidak valid.',
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  if (params.endDate < params.startDate) {
+    return {
+      ok: false,
+      message: 'Tanggal akhir tidak boleh lebih kecil dari tanggal mulai.',
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  const classId = params.classId?.trim() || null;
+  const studentId = params.studentId?.trim() || null;
+  if (classId && !isValidUuid(classId)) {
+    return { ok: false, message: 'ID kelas tidak valid.', recordCount: 0, sessionCount: 0 };
+  }
+  if (studentId && !isValidUuid(studentId)) {
+    return { ok: false, message: 'ID siswa tidak valid.', recordCount: 0, sessionCount: 0 };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc(
+    'admin_preview_delete_attendance_scope',
+    {
+      p_start_date: params.startDate,
+      p_end_date: params.endDate,
+      p_class_id: classId,
+      p_student_id: studentId,
+    }
+  );
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal memuat pratinjau: ${error.message}`,
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  const parsed = (data ?? {}) as {
+    record_count?: number;
+    session_count?: number;
+  };
+
+  return {
+    ok: true,
+    recordCount: parsed.record_count ?? 0,
+    sessionCount: parsed.session_count ?? 0,
+  };
+}
+
+export async function deleteAttendanceScopeAction(params: {
+  startDate: string;
+  endDate: string;
+  classId?: string | null;
+  studentId?: string | null;
+  reason: string;
+}): Promise<AttendanceActionResult> {
+  const adminAuth = await verifyServerAdmin();
+  if (!adminAuth.ok) {
+    return { ok: false, message: adminAuth.message };
+  }
+
+  if (!ISO_DATE_RE.test(params.startDate) || !ISO_DATE_RE.test(params.endDate)) {
+    return { ok: false, message: 'Format tanggal mulai / akhir tidak valid.' };
+  }
+
+  if (params.endDate < params.startDate) {
+    return {
+      ok: false,
+      message: 'Tanggal akhir tidak boleh lebih kecil dari tanggal mulai.',
+    };
+  }
+
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      message: 'Alasan penghapusan presensi wajib diisi minimal 3 karakter.',
+    };
+  }
+
+  const classId = params.classId?.trim() || null;
+  const studentId = params.studentId?.trim() || null;
+  if (classId && !isValidUuid(classId)) {
+    return { ok: false, message: 'ID kelas tidak valid.' };
+  }
+  if (studentId && !isValidUuid(studentId)) {
+    return { ok: false, message: 'ID siswa tidak valid.' };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc('admin_delete_attendance_scope', {
+    p_start_date: params.startDate,
+    p_end_date: params.endDate,
+    p_class_id: classId,
+    p_student_id: studentId,
+    p_reason: cleanReason,
+  });
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal menghapus data presensi: ${error.message}`,
+    };
+  }
+
+  const parsed = (data ?? {}) as {
+    deleted_records?: number;
+    deleted_sessions?: number;
+  };
+
+  revalidateAttendanceRelatedPaths();
+
+  return {
+    ok: true,
+    message: studentId
+      ? `${parsed.deleted_records ?? 0} catatan presensi siswa berhasil dihapus dan tercatat pada audit log.`
+      : `${parsed.deleted_records ?? 0} catatan presensi dan ${parsed.deleted_sessions ?? 0} sesi presensi berhasil dihapus serta tercatat pada audit log.`,
   };
 }

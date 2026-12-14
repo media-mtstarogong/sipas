@@ -5,7 +5,9 @@ import {
   FileSpreadsheet,
   FileText,
   Printer,
+  Trash2,
 } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTransition } from 'react';
 import { ReportPrintKop } from '@/components/reports/ReportPrintKop';
@@ -46,6 +48,7 @@ interface RecapReportViewProps {
   printedAtLabel: string;
   printedByName: string;
   reportData: PeriodReportData;
+  isAdmin?: boolean;
 }
 
 export function RecapReportView({
@@ -68,6 +71,7 @@ export function RecapReportView({
   printedAtLabel,
   printedByName,
   reportData,
+  isAdmin = false,
 }: RecapReportViewProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -157,6 +161,15 @@ export function RecapReportView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdmin ? (
+            <Link
+              href="/absensi/hapus"
+              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Presensi
+            </Link>
+          ) : null}
           <button
             type="button"
             disabled={reportData.rows.length === 0}

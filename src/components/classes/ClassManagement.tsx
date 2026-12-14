@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Pencil,
   Plus,
   School,
+  Trash2,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -13,9 +15,11 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import {
   createClassAction,
+  deleteClassWithDataAction,
   updateClassAction,
 } from '@/app/(protected)/kelas/actions';
 import { Alert } from '@/components/ui/Alert';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal } from '@/components/ui/Modal';
 import { cn } from '@/lib/utils/cn';
@@ -75,6 +79,8 @@ export function ClassManagement({
   const [saving, setSaving] = useState(false);
 
   const [viewingClass, setViewingClass] = useState<ClassCardItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ClassCardItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   function openCreateModal() {
     setEditingClass(null);
@@ -122,6 +128,24 @@ export function ClassManagement({
     }
   }
 
+  async function handleConfirmDeleteClass() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await deleteClassWithDataAction({ classId: deleteTarget.id });
+      setDeleteTarget(null);
+      setFeedback({
+        variant: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+      if (res.ok) {
+        router.refresh();
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -137,14 +161,23 @@ export function ClassManagement({
         </div>
 
         {isAdmin ? (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1e3a8a]"
-          >
-            <Plus className="h-4 w-4" />
-            Tambah Kelas
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/kelas/kenaikan"
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-xs transition hover:bg-emerald-100"
+            >
+              <ArrowRightLeft className="h-4 w-4" />
+              Naik Kelas &amp; Hapus Lulus
+            </Link>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1e3a8a]"
+            >
+              <Plus className="h-4 w-4" />
+              Tambah Kelas
+            </button>
+          </div>
         ) : null}
       </div>
 
@@ -187,14 +220,24 @@ export function ClassManagement({
                   </div>
 
                   {isAdmin ? (
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(cls)}
-                      title="Edit kelas"
-                      className="rounded-lg border border-slate-200 p-1.5 text-sky-700 transition hover:bg-sky-50"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(cls)}
+                        title="Edit kelas"
+                        className="rounded-lg border border-slate-200 p-1.5 text-sky-700 transition hover:bg-sky-50"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(cls)}
+                        title="Hapus kelas & data lulus"
+                        className="rounded-lg border border-slate-200 p-1.5 text-rose-600 transition hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   ) : null}
                 </div>
 
@@ -394,6 +437,18 @@ export function ClassManagement({
           )
         ) : null}
       </Modal>
+
+      {/* Dialog Konfirmasi Hapus Kelas Beserta Data Lulus */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Hapus Permanen Kelas ${deleteTarget?.class_name ?? ''}?`}
+        description={`Menghapus Kelas ${deleteTarget?.class_name ?? ''} akan menghapus permanen ${deleteTarget?.total_count ?? 0} siswa di kelas ini, seluruh sesi & catatan presensi kelas ini, QR Code siswa, serta akun login siswa/orang tua yang hanya tertaut ke kelas ini. Pastikan siswa yang naik kelas sudah dipindahkan terlebih dahulu!`}
+        confirmLabel="Ya, Hapus Kelas & Data"
+        variant="danger"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDeleteClass()}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
     </div>
   );
 }

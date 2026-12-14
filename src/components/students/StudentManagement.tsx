@@ -250,6 +250,13 @@ export function StudentManagement({
               QR Code & Kartu
             </Link>
             <Link
+              href="/kelas/kenaikan"
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-900 transition hover:bg-amber-100"
+            >
+              <Users className="h-4 w-4" />
+              Naik Kelas &amp; Lulus
+            </Link>
+            <Link
               href="/pengguna/import-siswa"
               className="inline-flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm font-semibold text-teal-900 transition hover:bg-teal-100"
             >

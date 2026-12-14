@@ -16,6 +16,7 @@ import {
   APP_INFO,
   ROLE_BADGE_CLASSES,
   ROLE_LABELS,
+  STUDENT_INTERNAL_EMAIL_DOMAIN,
   getNavItemsForRole,
 } from '@/lib/auth/constants';
 import { createClient } from '@/lib/supabase/client';
@@ -141,7 +142,11 @@ export function AppShell({
                     : 'text-sky-300/75 group-hover:text-white'
                 )}
               />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate">
+                {role === 'siswa' && item.href === '/dashboard'
+                  ? 'Portal Kehadiran Anak'
+                  : item.label}
+              </span>
             </Link>
           );
         })}
@@ -162,7 +167,11 @@ export function AppShell({
               <p className="truncate text-sm font-semibold text-white">
                 {userName}
               </p>
-              <p className="truncate text-xs text-sky-200/75">{userEmail}</p>
+              <p className="truncate text-xs text-sky-200/75">
+                {userEmail.endsWith(`@${STUDENT_INTERNAL_EMAIL_DOMAIN}`)
+                  ? `Login NIS: ${userEmail.slice(0, userEmail.indexOf('@'))}`
+                  : userEmail}
+              </p>
             </div>
           </div>
           <div className="mt-3 flex items-center justify-between gap-2">

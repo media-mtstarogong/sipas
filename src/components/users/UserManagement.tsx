@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  FileSpreadsheet,
   Pencil,
   Plus,
   Search,
@@ -8,6 +9,7 @@ import {
   UserCog,
   UserX,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
@@ -19,7 +21,11 @@ import { Alert } from '@/components/ui/Alert';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal } from '@/components/ui/Modal';
-import { ROLE_BADGE_CLASSES, ROLE_LABELS } from '@/lib/auth/constants';
+import {
+  ROLE_BADGE_CLASSES,
+  ROLE_LABELS,
+  STUDENT_INTERNAL_EMAIL_DOMAIN,
+} from '@/lib/auth/constants';
 import { cn } from '@/lib/utils/cn';
 import type { UserRole } from '@/types/database';
 
@@ -191,14 +197,23 @@ export function UserManagement({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1e3a8a]"
-        >
-          <Plus className="h-4 w-4" />
-          Buat Akun Pengguna
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/pengguna/import-siswa"
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-xs transition hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Impor Akun Siswa (Excel)
+          </Link>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#1e3a8a]"
+          >
+            <Plus className="h-4 w-4" />
+            Buat Akun Pengguna
+          </button>
+        </div>
       </div>
 
       {feedback ? (
@@ -235,6 +250,7 @@ export function UserManagement({
             <option value="guru">Guru</option>
             <option value="wali">Wali Kelas</option>
             <option value="kepala">Kepala Madrasah</option>
+            <option value="siswa">Siswa / Orang Tua</option>
           </select>
         </div>
       </section>
@@ -275,7 +291,11 @@ export function UserManagement({
                             </span>
                           ) : null}
                         </p>
-                        <p className="text-xs text-slate-500">{user.email}</p>
+                        <p className="text-xs text-slate-500">
+                          {user.email.endsWith(`@${STUDENT_INTERNAL_EMAIL_DOMAIN}`)
+                            ? `Login NIS: ${user.email.slice(0, user.email.indexOf('@'))}`
+                            : user.email}
+                        </p>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3.5">
                         <span
@@ -290,6 +310,10 @@ export function UserManagement({
                       <td className="px-4 py-3.5 text-xs text-slate-600">
                         {user.role === 'admin' || user.role === 'kepala' ? (
                           <span className="text-slate-500">Seluruh kelas</span>
+                        ) : user.role === 'siswa' ? (
+                          <span className="text-teal-700 font-medium">
+                            Portal Kehadiran Anak (Read-Only)
+                          </span>
                         ) : (
                           <div className="space-y-1">
                             {user.homeroomClassNames.length > 0 ? (
@@ -432,6 +456,9 @@ export function UserManagement({
                 <option value="guru">Guru</option>
                 <option value="wali">Wali Kelas</option>
                 <option value="kepala">Kepala Madrasah</option>
+                {editingUser?.role === 'siswa' ? (
+                  <option value="siswa">Siswa / Orang Tua</option>
+                ) : null}
               </select>
             </div>
 

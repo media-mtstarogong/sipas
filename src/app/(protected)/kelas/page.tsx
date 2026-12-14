@@ -6,7 +6,7 @@ import {
   type ClassStudentPreview,
   type TeacherOption,
 } from '@/components/classes/ClassManagement';
-import { requireServerAuth } from '@/lib/auth/session';
+import { requireStaffServerAuth } from '@/lib/auth/session';
 import { createClient } from '@/lib/supabase/server';
 import type { UserRole } from '@/types/database';
 
@@ -28,7 +28,7 @@ function ClassesSkeleton() {
 }
 
 async function ClassesContent() {
-  const auth = await requireServerAuth();
+  const auth = await requireStaffServerAuth();
   if (!auth.isConfigured) {
     return null;
   }

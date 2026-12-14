@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/Alert';
+import { resolveLoginEmail } from '@/lib/auth/constants';
 import { createClient } from '@/lib/supabase/client';
 
 interface LoginFormProps {
@@ -37,9 +38,9 @@ export function LoginForm({ isSupabaseConfigured }: LoginFormProps) {
     event.preventDefault();
     setErrorMessage(null);
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !password) {
-      setErrorMessage('Email dan kata sandi wajib diisi.');
+    const trimmedIdentifier = email.trim();
+    if (!trimmedIdentifier || !password) {
+      setErrorMessage('Email / NIS siswa dan kata sandi wajib diisi.');
       return;
     }
 
@@ -50,17 +51,21 @@ export function LoginForm({ isSupabaseConfigured }: LoginFormProps) {
       return;
     }
 
+    const authEmail = resolveLoginEmail(trimmedIdentifier);
+
     setLoading(true);
     try {
       const supabase = createClient();
       const { error } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
+        email: authEmail,
         password,
       });
 
       if (error) {
         if (error.message.toLowerCase().includes('invalid login credentials')) {
-          setErrorMessage('Email atau kata sandi yang Anda masukkan salah.');
+          setErrorMessage(
+            'Email / NIS atau kata sandi yang Anda masukkan salah.'
+          );
         } else {
           setErrorMessage(`Gagal masuk: ${error.message}`);
         }
@@ -126,19 +131,19 @@ export function LoginForm({ isSupabaseConfigured }: LoginFormProps) {
             htmlFor="email"
             className="block text-sm font-medium text-slate-700"
           >
-            Email Madrasah
+            Email atau NIS Siswa
           </label>
           <div className="relative mt-1.5">
             <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               id="email"
               name="email"
-              type="email"
-              autoComplete="email"
+              type="text"
+              autoComplete="username"
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="nama@mtsmuhtarogong.sch.id"
+              placeholder="Contoh: 00125 (NIS Siswa) atau email@madrasah.sch.id"
               disabled={loading}
               className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-sky-500 focus:outline-none focus:ring-4 focus:ring-sky-500/15 disabled:bg-slate-50"
             />
@@ -207,8 +212,10 @@ export function LoginForm({ isSupabaseConfigured }: LoginFormProps) {
           Pendaftaran akun tidak dibuka untuk umum.
         </p>
         <p className="mt-0.5">
-          Akun Admin, Guru, Wali Kelas, dan Kepala Madrasah dibuat dan dikelola
-          langsung oleh Administrator madrasah.
+          Akun Guru, Wali Kelas, Kepala Madrasah, maupun akun Siswa/Orang Tua
+          dikelola oleh Administrator madrasah. Orang tua dapat masuk memakai{' '}
+          <strong className="text-slate-700">NIS anak</strong> atau email yang
+          didaftarkan.
         </p>
       </div>
     </div>

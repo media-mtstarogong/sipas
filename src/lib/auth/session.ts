@@ -57,6 +57,18 @@ export async function requireServerAuth(): Promise<ServerAuthResult> {
 }
 
 /**
+ * Guard khusus halaman staf (Admin, Guru, Wali Kelas, Kepala Madrasah).
+ * Akun siswa/orang tua langsung diarahkan ke portal kehadirannya di /dashboard.
+ */
+export async function requireStaffServerAuth(): Promise<ServerAuthResult> {
+  const auth = await requireServerAuth();
+  if (auth.isConfigured && auth.user.profile.role === 'siswa') {
+    redirect('/dashboard');
+  }
+  return auth;
+}
+
+/**
  * Memastikan halaman/komponen hanya dapat diakses oleh role tertentu.
  * Jika tidak sesuai, diarahkan ke /dashboard.
  */

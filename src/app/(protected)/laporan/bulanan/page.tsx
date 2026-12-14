@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { RecapReportView } from '@/components/reports/RecapReportView';
-import { requireServerAuth } from '@/lib/auth/session';
+import { requireStaffServerAuth } from '@/lib/auth/session';
 import {
   INDONESIAN_MONTHS,
   getMonthDateRange,
@@ -42,7 +42,7 @@ const VALID_STATUSES: AttendanceStatus[] = ['H', 'T', 'S', 'I', 'A'];
 async function MonthlyReportContent({
   searchParams,
 }: MonthlyReportPageProps) {
-  const auth = await requireServerAuth();
+  const auth = await requireStaffServerAuth();
   if (!auth.isConfigured) return null;
 
   const sp = await searchParams;

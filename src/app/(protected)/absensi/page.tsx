@@ -7,7 +7,7 @@ import {
   type SessionInfoView,
   type SessionLogItem,
 } from '@/components/attendance/DailyAttendanceBoard';
-import { requireServerAuth } from '@/lib/auth/session';
+import { requireStaffServerAuth } from '@/lib/auth/session';
 import { createClient } from '@/lib/supabase/server';
 import { getJakartaDateISO } from '@/lib/utils/date';
 import { isValidUuid } from '@/lib/validations/master';
@@ -37,7 +37,7 @@ function AttendanceSkeleton() {
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 async function AttendanceContent({ searchParams }: AttendancePageProps) {
-  const auth = await requireServerAuth();
+  const auth = await requireStaffServerAuth();
   if (!auth.isConfigured) {
     return null;
   }

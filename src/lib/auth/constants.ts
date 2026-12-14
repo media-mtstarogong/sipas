@@ -12,6 +12,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   guru: 'Guru',
   wali: 'Wali Kelas',
   kepala: 'Kepala Madrasah',
+  siswa: 'Siswa / Orang Tua',
 };
 
 export const ROLE_BADGE_CLASSES: Record<UserRole, string> = {
@@ -19,7 +20,22 @@ export const ROLE_BADGE_CLASSES: Record<UserRole, string> = {
   guru: 'bg-sky-100 text-sky-900 border-sky-200',
   wali: 'bg-emerald-100 text-emerald-900 border-emerald-200',
   kepala: 'bg-indigo-100 text-indigo-900 border-indigo-200',
+  siswa: 'bg-teal-100 text-teal-900 border-teal-200',
 };
+
+export const STUDENT_INTERNAL_EMAIL_DOMAIN = 'siswa.sipas.local';
+
+/**
+ * Mengubah input login (Email atau NIS Siswa) menjadi format email autentikasi Supabase.
+ * Jika input tidak mengandung '@', dianggap NIS dan dipetakan ke `<nis>@siswa.sipas.local`.
+ */
+export function resolveLoginEmail(identifier: string): string {
+  const clean = identifier.trim();
+  if (!clean) return '';
+  if (clean.includes('@')) return clean.toLowerCase();
+  const normalizedNis = clean.replace(/\s+/g, '').toLowerCase();
+  return `${normalizedNis}@${STUDENT_INTERNAL_EMAIL_DOMAIN}`;
+}
 
 export const ATTENDANCE_STATUS_META: Record<
   AttendanceStatus,
@@ -62,7 +78,7 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'Dashboard',
     href: '/dashboard',
     icon: 'LayoutDashboard',
-    roles: ['admin', 'guru', 'wali', 'kepala'],
+    roles: ['admin', 'guru', 'wali', 'kepala', 'siswa'],
   },
   {
     label: 'Presensi Hari Ini',

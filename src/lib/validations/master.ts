@@ -207,7 +207,7 @@ export function validateAcademicYearInput(
   };
 }
 
-const VALID_ROLES: UserRole[] = ['admin', 'guru', 'wali', 'kepala'];
+const VALID_ROLES: UserRole[] = ['admin', 'guru', 'wali', 'kepala', 'siswa'];
 
 export function isValidUserRole(value: string): value is UserRole {
   return VALID_ROLES.includes(value as UserRole);

@@ -249,6 +249,13 @@ export function StudentManagement({
               <QrCode className="h-4 w-4" />
               QR Code & Kartu
             </Link>
+            <Link
+              href="/pengguna/import-siswa"
+              className="inline-flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm font-semibold text-teal-900 transition hover:bg-teal-100"
+            >
+              <UserCheck className="h-4 w-4" />
+              Akun Orang Tua / Siswa
+            </Link>
             <button
               type="button"
               onClick={() => downloadStudentImportTemplate(classes)}

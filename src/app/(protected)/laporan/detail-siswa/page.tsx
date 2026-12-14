@@ -5,7 +5,7 @@ import {
   type StudentDailyHistoryRow,
   type StudentOptionItem,
 } from '@/components/reports/StudentDetailReportView';
-import { requireServerAuth } from '@/lib/auth/session';
+import { requireStaffServerAuth } from '@/lib/auth/session';
 import {
   calculateAttendancePercentage,
   createEmptyCounts,
@@ -65,7 +65,7 @@ interface RecordJoinRow {
 }
 
 async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
-  const auth = await requireServerAuth();
+  const auth = await requireStaffServerAuth();
   if (!auth.isConfigured) return null;
 
   const sp = await searchParams;

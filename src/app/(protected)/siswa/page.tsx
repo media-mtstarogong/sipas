@@ -5,7 +5,7 @@ import {
   type ClassOption,
   type StudentRowItem,
 } from '@/components/students/StudentManagement';
-import { requireServerAuth } from '@/lib/auth/session';
+import { requireStaffServerAuth } from '@/lib/auth/session';
 import { createClient } from '@/lib/supabase/server';
 import { formatNisnForRole, isValidUuid } from '@/lib/validations/master';
 
@@ -48,7 +48,7 @@ interface StudentQueryRow {
 }
 
 async function StudentsContent({ searchParams }: StudentsPageProps) {
-  const auth = await requireServerAuth();
+  const auth = await requireStaffServerAuth();
   if (!auth.isConfigured) {
     return null;
   }

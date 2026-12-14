@@ -67,8 +67,9 @@ export default function LoginPage() {
             <ul className="space-y-1.5 text-xs text-sky-100/90">
               <li>• Administrator: kelola master data, presensi, & finalisasi</li>
               <li>• Wali Kelas: pantau & unduh laporan kelas perwalian</li>
-              <li>• Guru: lihat rekap kelas yang ditugaskan</li>
+              <li>• Guru: kelola presensi jam pertama kelas tugas</li>
               <li>• Kepala Madrasah: pantau statistik seluruh madrasah</li>
+              <li>• Siswa / Orang Tua: pantau kehadiran anak secara real-time</li>
             </ul>
           </div>
         </section>
@@ -83,7 +84,7 @@ export default function LoginPage() {
               Masuk ke Akun SIPAS
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
-              Gunakan email dan kata sandi yang terdaftar di madrasah.
+              Masuk menggunakan email madrasah atau NIS siswa yang terdaftar.
             </p>
 
             <div className="mt-6">

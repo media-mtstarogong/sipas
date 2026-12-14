@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'guru' | 'wali' | 'kepala';
+export type UserRole = 'admin' | 'guru' | 'wali' | 'kepala' | 'siswa';
 
 export type AttendanceStatus = 'H' | 'S' | 'I' | 'A' | 'T';
 
@@ -39,6 +39,7 @@ export interface Student {
   full_name: string;
   gender: StudentGender | null;
   class_id: string;
+  account_user_id: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;

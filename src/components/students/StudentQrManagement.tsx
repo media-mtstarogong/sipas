@@ -266,7 +266,7 @@ export function StudentQrManagement({
 
               {/* Body Kartu */}
               <div className="flex items-center gap-4 p-4">
-                <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-1.5">
+                <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white p-1.5">
                   {item.qrDataUrl ? (
                     // Data URL PNG dibuat langsung oleh server qrcode tanpa network external
                     // eslint-disable-next-line @next/next/no-img-element

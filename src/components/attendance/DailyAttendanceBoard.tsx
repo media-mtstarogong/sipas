@@ -20,7 +20,10 @@ import {
   saveDraftAttendanceAction,
   takeOverSubstituteSessionAction,
 } from '@/app/(protected)/absensi/actions';
-import { QrCameraScanner } from '@/components/attendance/QrCameraScanner';
+import {
+  QrCameraScanner,
+  type QrScanFeedback,
+} from '@/components/attendance/QrCameraScanner';
 import { Alert } from '@/components/ui/Alert';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -217,51 +220,71 @@ export function DailyAttendanceBoard({
     );
   }
 
-  async function handleQrScanToken(token: string) {
-    if (!selectedClassId) return;
-    const response = await fetch('/api/absensi/scan-qr', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token,
-        classId: selectedClassId,
-        attendanceDate: selectedDate,
-      }),
-    });
-
-    const data = (await response.json()) as {
-      ok?: boolean;
-      alreadyRecorded?: boolean;
-      student?: { id: string; nis: string; full_name: string };
-      status?: AttendanceStatus;
-      notes?: string;
-      message?: string;
-      error?: string;
-    };
-
-    if (!response.ok || !data.ok || !data.student) {
-      setFeedback({
-        variant: 'error',
-        message: data.error ?? 'Gagal memproses QR Code siswa.',
-      });
-      return;
+  async function handleQrScanToken(token: string): Promise<QrScanFeedback> {
+    if (!selectedClassId) {
+      return { ok: false, message: 'Pilih kelas terlebih dahulu.' };
     }
 
-    const scannedStudentId = data.student.id;
-    const recordedStatus = data.status ?? 'H';
-    setRows((prev) =>
-      prev.map((row) =>
-        row.studentId === scannedStudentId
-          ? { ...row, status: recordedStatus }
-          : row
-      )
-    );
+    try {
+      const response = await fetch('/api/absensi/scan-qr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
+          classId: selectedClassId,
+          attendanceDate: selectedDate,
+        }),
+      });
 
-    setFeedback({
-      variant: data.alreadyRecorded ? 'info' : 'success',
-      message: data.message ?? 'Presensi siswa berhasil dicatat.',
-    });
-    router.refresh();
+      const data = (await response.json()) as {
+        ok?: boolean;
+        alreadyRecorded?: boolean;
+        student?: { id: string; nis: string; full_name: string };
+        status?: AttendanceStatus;
+        notes?: string;
+        message?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !data.ok || !data.student) {
+        const errorMessage = data.error ?? 'Gagal memproses QR Code siswa.';
+        setFeedback({
+          variant: 'error',
+          message: errorMessage,
+        });
+        return { ok: false, message: errorMessage };
+      }
+
+      const scannedStudentId = data.student.id;
+      const recordedStatus = data.status ?? 'H';
+      setRows((prev) =>
+        prev.map((row) =>
+          row.studentId === scannedStudentId
+            ? { ...row, status: recordedStatus }
+            : row
+        )
+      );
+
+      const okMessage = data.message ?? 'Presensi siswa berhasil dicatat.';
+      setFeedback({
+        variant: data.alreadyRecorded ? 'info' : 'success',
+        message: okMessage,
+      });
+      router.refresh();
+      return {
+        ok: true,
+        alreadyRecorded: data.alreadyRecorded,
+        message: okMessage,
+      };
+    } catch {
+      const networkError =
+        'Gagal terhubung ke server saat memproses QR Code. Periksa koneksi internet Anda.';
+      setFeedback({
+        variant: 'error',
+        message: networkError,
+      });
+      return { ok: false, message: networkError };
+    }
   }
 
   async function handleSaveDraft() {

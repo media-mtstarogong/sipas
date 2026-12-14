@@ -98,7 +98,7 @@ export async function GET(request: Request) {
     const pngBuffer = await QRCode.toBuffer(rawToken, {
       type: 'png',
       width: 480,
-      margin: 2,
+      margin: 3,
       errorCorrectionLevel: 'M',
     });
 
@@ -125,7 +125,7 @@ export async function GET(request: Request) {
     const pngBuffer = await QRCode.toBuffer(rawToken, {
       type: 'png',
       width: 480,
-      margin: 2,
+      margin: 3,
       errorCorrectionLevel: 'M',
     });
 

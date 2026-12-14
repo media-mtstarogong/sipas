@@ -64,8 +64,8 @@ async function StudentQrContent() {
         try {
           const rawToken = decryptQrToken(tok.token_encrypted);
           qrDataUrl = await QRCode.toDataURL(rawToken, {
-            width: 220,
-            margin: 1,
+            width: 280,
+            margin: 3,
             errorCorrectionLevel: 'M',
           });
         } catch {

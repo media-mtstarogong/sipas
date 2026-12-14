@@ -6,13 +6,12 @@ import {
   CameraOff,
   CheckCircle2,
   Flashlight,
-  ImageUp,
   Loader2,
   QrCode,
   RefreshCw,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 
 export interface QrScanFeedback {
@@ -60,7 +59,7 @@ function formatCameraError(error: unknown): string {
     return 'Izin akses kamera ditolak oleh browser. Klik ikon gembok/kamera di bilah alamat browser, pilih "Izinkan" untuk Kamera, lalu coba lagi.';
   }
   if (/NotFoundError|DevicesNotFound|requested device not found/i.test(raw)) {
-    return 'Tidak ada kamera yang terdeteksi pada perangkat ini. Anda tetap bisa memakai tombol "Pindai Foto QR" atau absen manual di bawah.';
+    return 'Tidak ada kamera yang terdeteksi pada perangkat ini. Pastikan kamera terpasang atau gunakan absen manual di bawah.';
   }
   if (/NotReadableError|TrackStartError|Could not start video source/i.test(raw)) {
     return 'Kamera sedang digunakan oleh aplikasi lain (mis. Zoom, Meet, WhatsApp, atau tab browser lain). Tutup aplikasi tersebut lalu coba lagi.';
@@ -73,7 +72,7 @@ function formatCameraError(error: unknown): string {
   }
 
   return raw
-    ? `Kamera gagal diaktifkan (${raw}). Pastikan izin kamera aktif atau gunakan tombol "Pindai Foto QR" / absen manual di bawah.`
+    ? `Kamera gagal diaktifkan (${raw}). Pastikan izin kamera aktif atau gunakan absen manual di bawah.`
     : 'Kamera gagal diaktifkan. Pastikan perangkat memiliki kamera dan izin browser aktif.';
 }
 
@@ -171,14 +170,10 @@ export function QrCameraScanner({
   disabled = false,
   onScanToken,
 }: QrCameraScannerProps) {
-  const rawReactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const fallbackRegionId = `sipas-qr-fallback-${rawReactId || 'main'}`;
-
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jsQrRef = useRef<JsQrFn | null>(null);
   const nativeDetectorRef = useRef<NativeBarcodeDetector | null>(null);
 
@@ -196,7 +191,6 @@ export function QrCameraScanner({
 
   const [cameraActive, setCameraActive] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [scanningFile, setScanningFile] = useState(false);
   const [processingScan, setProcessingScan] = useState(false);
   const [cameras, setCameras] = useState<Array<{ deviceId: string; label: string }>>(
     []
@@ -422,7 +416,7 @@ export function QrCameraScanner({
   }
 
   async function startCamera(explicitCameraId?: string) {
-    if (disabled || starting || scanningFile) return;
+    if (disabled || starting) return;
     setCameraError(null);
     setScanResultBanner(null);
 
@@ -516,94 +510,6 @@ export function QrCameraScanner({
     }
   }
 
-  async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || disabled || scanningFile) return;
-
-    setCameraError(null);
-    setScanResultBanner(null);
-    setScanningFile(true);
-    try {
-      stopStreamOnly();
-
-      let decodedText: string | null = null;
-      const bitmapUrl = URL.createObjectURL(file);
-      try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Gagal memuat gambar QR.'));
-          el.src = bitmapUrl;
-        });
-
-        const canvas = document.createElement('canvas');
-        const maxSide = 1280;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.floor(img.width * scale));
-        canvas.height = Math.max(1, Math.floor(img.height * scale));
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-          const nativeDetector = await createNativeQrDetector();
-          if (nativeDetector) {
-            try {
-              const found = await nativeDetector.detect(canvas);
-              if (found[0]?.rawValue) decodedText = found[0].rawValue;
-            } catch {
-              // lanjut ke jsQR
-            }
-          }
-
-          if (!decodedText) {
-            const jsQR = await resolveJsQrDecoder();
-            decodedText = decodeCanvasWithJsQr(
-              jsQR,
-              ctx,
-              canvas.width,
-              canvas.height
-            );
-          }
-        }
-      } finally {
-        URL.revokeObjectURL(bitmapUrl);
-      }
-
-      if (!decodedText) {
-        const { Html5Qrcode: Html5QrcodeCtor, Html5QrcodeSupportedFormats } =
-          await import('html5-qrcode');
-        const fallbackScanner = new Html5QrcodeCtor(fallbackRegionId, {
-          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
-          verbose: false,
-        });
-        try {
-          decodedText = await fallbackScanner.scanFile(file, false);
-        } finally {
-          try {
-            fallbackScanner.clear();
-          } catch {
-            // abaikan
-          }
-        }
-      }
-
-      if (decodedText) {
-        await submitDecodedToken(decodedText);
-      } else {
-        setCameraError(
-          'QR Code tidak terbaca pada foto tersebut. Pastikan gambar QR jelas, tidak buram, dan seluruh kotak QR masuk penuh.'
-        );
-      }
-    } catch {
-      setCameraError(
-        'QR Code tidak terbaca pada foto tersebut. Silakan foto ulang dengan pencahayaan cukup atau lakukan presensi manual di bawah.'
-      );
-    } finally {
-      setScanningFile(false);
-    }
-  }
-
   const showViewport = cameraActive || starting;
 
   return (
@@ -629,7 +535,7 @@ export function QrCameraScanner({
             <select
               aria-label="Pilih kamera"
               value={selectedCameraId}
-              disabled={starting || scanningFile}
+              disabled={starting}
               onChange={(event) => {
                 const nextId = event.target.value;
                 setSelectedCameraId(nextId);
@@ -646,34 +552,6 @@ export function QrCameraScanner({
               ))}
             </select>
           ) : null}
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            onChange={(event) => void handleFileChange(event)}
-          />
-
-          <button
-            type="button"
-            disabled={disabled || starting || scanningFile}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {scanningFile ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Membaca QR...
-              </>
-            ) : (
-              <>
-                <ImageUp className="h-4 w-4" />
-                Pindai Foto QR
-              </>
-            )}
-          </button>
 
           {cameraActive ? (
             <>
@@ -713,7 +591,7 @@ export function QrCameraScanner({
           ) : (
             <button
               type="button"
-              disabled={disabled || starting || scanningFile}
+              disabled={disabled || starting}
               onClick={() => void startCamera()}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
@@ -789,8 +667,6 @@ export function QrCameraScanner({
           <span>{scanResultBanner.message}</span>
         </div>
       ) : null}
-
-      <div id={fallbackRegionId} className="hidden" />
     </div>
   );
 }

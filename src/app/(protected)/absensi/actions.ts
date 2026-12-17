@@ -570,3 +570,157 @@ export async function deleteAttendanceScopeAction(params: {
       : `${parsed.deleted_records ?? 0} catatan presensi dan ${parsed.deleted_sessions ?? 0} sesi presensi berhasil dihapus serta tercatat pada audit log.`,
   };
 }
+
+export async function previewDeleteSubjectAttendanceScopeAction(params: {
+  startDate: string;
+  endDate: string;
+  classId?: string | null;
+  studentId?: string | null;
+}): Promise<DeleteScopePreviewResult> {
+  const adminAuth = await verifyServerAdmin();
+  if (!adminAuth.ok) {
+    return {
+      ok: false,
+      message: adminAuth.message,
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  if (!ISO_DATE_RE.test(params.startDate) || !ISO_DATE_RE.test(params.endDate)) {
+    return {
+      ok: false,
+      message: 'Format tanggal mulai / akhir tidak valid.',
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  const classId = params.classId?.trim() || null;
+  const studentId = params.studentId?.trim() || null;
+  if (classId && !isValidUuid(classId)) {
+    return { ok: false, message: 'ID kelas tidak valid.', recordCount: 0, sessionCount: 0 };
+  }
+  if (studentId && !isValidUuid(studentId)) {
+    return { ok: false, message: 'ID siswa tidak valid.', recordCount: 0, sessionCount: 0 };
+  }
+
+  const supabase = await createClient();
+  let sesQuery = supabase
+    .from('subject_attendance_sessions')
+    .select('id')
+    .gte('attendance_date', params.startDate)
+    .lte('attendance_date', params.endDate);
+  if (classId) sesQuery = sesQuery.eq('class_id', classId);
+
+  const { data: sesRows, error: sesErr } = await sesQuery;
+  if (sesErr) {
+    return {
+      ok: false,
+      message: `Gagal memuat pratinjau presensi mapel: ${sesErr.message}`,
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  const sesIds = (sesRows ?? []).map((s) => s.id);
+  if (sesIds.length === 0) {
+    return { ok: true, recordCount: 0, sessionCount: 0 };
+  }
+
+  let recQuery = supabase
+    .from('subject_attendance_records')
+    .select('id', { count: 'exact', head: true })
+    .in('session_id', sesIds);
+  if (studentId) recQuery = recQuery.eq('student_id', studentId);
+
+  const { count: recCount, error: recErr } = await recQuery;
+  if (recErr) {
+    return {
+      ok: false,
+      message: `Gagal menghitung catatan presensi mapel: ${recErr.message}`,
+      recordCount: 0,
+      sessionCount: 0,
+    };
+  }
+
+  return {
+    ok: true,
+    recordCount: recCount ?? 0,
+    sessionCount: studentId ? 0 : sesIds.length,
+  };
+}
+
+export async function deleteSubjectAttendanceScopeAction(params: {
+  startDate: string;
+  endDate: string;
+  classId?: string | null;
+  studentId?: string | null;
+  reason: string;
+}): Promise<AttendanceActionResult> {
+  const adminAuth = await verifyServerAdmin();
+  if (!adminAuth.ok) {
+    return { ok: false, message: adminAuth.message };
+  }
+
+  if (!ISO_DATE_RE.test(params.startDate) || !ISO_DATE_RE.test(params.endDate)) {
+    return { ok: false, message: 'Format tanggal mulai / akhir tidak valid.' };
+  }
+
+  if (params.endDate < params.startDate) {
+    return { ok: false, message: 'Tanggal akhir tidak valid.' };
+  }
+
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      message: 'Alasan penghapusan wajib diisi minimal 3 karakter.',
+    };
+  }
+
+  const classId = params.classId?.trim() || null;
+  const studentId = params.studentId?.trim() || null;
+  if (classId && !isValidUuid(classId)) {
+    return { ok: false, message: 'ID kelas tidak valid.' };
+  }
+  if (studentId && !isValidUuid(studentId)) {
+    return { ok: false, message: 'ID siswa tidak valid.' };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc(
+    'admin_delete_subject_attendance_scope',
+    {
+      p_start_date: params.startDate,
+      p_end_date: params.endDate,
+      p_class_id: classId,
+      p_subject_id: null,
+      p_student_id: studentId,
+      p_reason: cleanReason,
+    }
+  );
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal menghapus presensi mapel: ${error.message}`,
+    };
+  }
+
+  const parsed = (data ?? {}) as {
+    deleted_records?: number;
+    deleted_sessions?: number;
+  };
+
+  revalidateAttendanceRelatedPaths();
+  revalidatePath('/laporan/mapel');
+  revalidatePath('/laporan/harian-sekolah');
+
+  return {
+    ok: true,
+    message: studentId
+      ? `${parsed.deleted_records ?? 0} catatan presensi mata pelajaran siswa berhasil dihapus beserta audit log.`
+      : `${parsed.deleted_records ?? 0} catatan dan ${parsed.deleted_sessions ?? 0} sesi presensi mata pelajaran berhasil dihapus beserta audit log.`,
+  };
+}

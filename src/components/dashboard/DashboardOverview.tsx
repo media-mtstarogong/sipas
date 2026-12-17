@@ -56,6 +56,31 @@ export interface HomeroomDashboardDetail {
   }>;
 }
 
+export interface MyTodayScheduleDashboardItem {
+  scheduleId: string;
+  className: string;
+  subjectCode: string;
+  subjectName: string;
+  periodNumber: number;
+  startTime: string;
+  endTime: string;
+  isLiveNow: boolean;
+  sessionStatus: SessionStatus | 'none';
+}
+
+export interface PiketDashboardSummary {
+  totalSchedules: number;
+  checked: number;
+  unchecked: number;
+  hadir: number;
+  terlambat: number;
+  tidakHadir: number;
+  digantikan: number;
+  kosong: number;
+  dibatalkan: number;
+  canMonitorToday: boolean;
+}
+
 export interface DashboardSummaryData {
   totalStudents: number;
   activeStudents: number;
@@ -63,9 +88,13 @@ export interface DashboardSummaryData {
   attendanceRatePercent: number | null;
   todayCounts: Record<AttendanceStatus, number>;
   todayUnmarkedCount: number;
+  todaySubjectSessionsCount?: number;
   classSummaries: ClassDailySummaryItem[];
   homeroomDetails: HomeroomDashboardDetail[];
   teachingClasses: Array<{ id: string; className: string }>;
+  myTodaySchedules?: MyTodayScheduleDashboardItem[];
+  piketSummary?: PiketDashboardSummary | null;
+  isGuruPiket?: boolean;
 }
 
 interface DashboardOverviewProps {
@@ -88,7 +117,9 @@ export function DashboardOverview({
   summary,
 }: DashboardOverviewProps) {
   const canTakeAnyAttendance =
-    role === 'admin' || summary.teachingClasses.length > 0;
+    role === 'admin' ||
+    summary.teachingClasses.length > 0 ||
+    (summary.myTodaySchedules?.length ?? 0) > 0;
 
   return (
     <div className="space-y-6">
@@ -111,32 +142,40 @@ export function DashboardOverview({
               {summary.homeroomDetails.length > 0
                 ? ` • Wali Kelas ${summary.homeroomDetails.map((h) => h.className).join(', ')}`
                 : ''}
-              {summary.teachingClasses.length > 0
-                ? ` • Guru Jam Pertama (${summary.teachingClasses.map((t) => t.className).join(', ')})`
-                : ''}
+              {(summary.myTodaySchedules?.length ?? 0) > 0
+                ? ` • ${summary.myTodaySchedules!.length} Jam Mengajar Hari Ini`
+                : summary.teachingClasses.length > 0
+                  ? ` • Guru (${summary.teachingClasses.map((t) => t.className).join(', ')})`
+                  : ''}
+              {summary.isGuruPiket && role !== 'piket' ? ' • Guru Piket' : ''}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             {canTakeAnyAttendance ? (
               <Link
-                href={
-                  summary.teachingClasses[0]
-                    ? `/absensi?kelas=${summary.teachingClasses[0].id}`
-                    : '/absensi'
-                }
+                href="/absensi"
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-600"
               >
                 <ClipboardCheck className="h-4 w-4" />
-                Presensi Hari Ini
+                Presensi Per Mapel
+              </Link>
+            ) : null}
+            {summary.piketSummary ? (
+              <Link
+                href="/monitoring-guru"
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-amber-600"
+              >
+                <UserCheck className="h-4 w-4" />
+                Monitoring Guru
               </Link>
             ) : null}
             <Link
-              href="/laporan"
+              href={role === 'piket' ? '/laporan/guru' : '/laporan/mapel'}
               className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur transition hover:bg-white/20"
             >
               <Download className="h-4 w-4" />
-              Unduh Laporan
+              {role === 'piket' ? 'Rekap Guru' : 'Rekap Mapel'}
             </Link>
           </div>
         </div>
@@ -147,6 +186,153 @@ export function DashboardOverview({
           Lengkapi `.env.local` agar Dashboard menampilkan data riil dari
           Supabase.
         </Alert>
+      ) : null}
+
+      {/* Jadwal Mengajar Hari Ini (Guru Mapel / Admin) */}
+      {(summary.myTodaySchedules?.length ?? 0) > 0 ? (
+        <section className="rounded-2xl border border-sky-200 bg-white p-5 shadow-xs sm:p-6">
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Jadwal Mengajar Anda Hari Ini
+              </h2>
+              <p className="text-xs text-slate-500">
+                Klik &ldquo;Buka Presensi&rdquo; pada jam pelajaran yang
+                berlangsung untuk memindai QR siswa.
+              </p>
+            </div>
+            <Link
+              href="/jadwal"
+              className="text-xs font-semibold text-sky-700 hover:underline"
+            >
+              Lihat Semua Jadwal →
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {summary.myTodaySchedules!.map((item) => (
+              <div
+                key={item.scheduleId}
+                className={cn(
+                  'flex flex-col justify-between rounded-xl border p-3.5',
+                  item.isLiveNow
+                    ? 'border-emerald-300 bg-emerald-50/50'
+                    : 'border-slate-200 bg-slate-50/50'
+                )}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-md bg-[#0f294a] px-2 py-0.5 text-[11px] font-bold text-white">
+                      Kelas {item.className} • JP {item.periodNumber}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {item.startTime.slice(0, 5)}–{item.endTime.slice(0, 5)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm font-bold text-slate-900">
+                    {item.subjectName}
+                  </p>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    {item.sessionStatus === 'finalized'
+                      ? 'Sesi Final'
+                      : item.sessionStatus === 'draft'
+                        ? 'Draft Terbuka'
+                        : 'Belum Diabsen'}
+                  </span>
+                  <Link
+                    href={`/absensi?tanggal=${todayIso}&jadwal=${item.scheduleId}`}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <ClipboardCheck className="h-3.5 w-3.5" />
+                    Buka Presensi
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Monitoring Kehadiran Guru Hari Ini (Guru Piket / Kepala / Admin) */}
+      {summary.piketSummary ? (
+        <section className="rounded-2xl border border-amber-200 bg-white p-5 shadow-xs sm:p-6">
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 ring-1 ring-amber-200">
+                Monitoring Guru Piket Hari Ini
+              </span>
+              <h2 className="mt-1.5 text-base font-bold text-slate-900">
+                Status Kehadiran Guru di Kelas ({summary.piketSummary.checked}/
+                {summary.piketSummary.totalSchedules} JP Diperiksa)
+              </h2>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/monitoring-guru"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                {summary.piketSummary.canMonitorToday
+                  ? 'Periksa Guru Sekarang'
+                  : 'Lihat Monitoring'}
+              </Link>
+              <Link
+                href="/laporan/guru"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Rekap Guru
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-[11px] text-slate-500">Belum Diperiksa</p>
+              <p className="text-lg font-bold text-slate-900">
+                {summary.piketSummary.unchecked}
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+              <p className="text-[11px] text-emerald-700">Hadir</p>
+              <p className="text-lg font-bold text-emerald-900">
+                {summary.piketSummary.hadir}
+              </p>
+            </div>
+            <div className="rounded-xl border border-orange-200 bg-orange-50 px-3 py-2">
+              <p className="text-[11px] text-orange-700">Terlambat</p>
+              <p className="text-lg font-bold text-orange-900">
+                {summary.piketSummary.terlambat}
+              </p>
+            </div>
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2">
+              <p className="text-[11px] text-rose-700">Tidak Hadir</p>
+              <p className="text-lg font-bold text-rose-900">
+                {summary.piketSummary.tidakHadir}
+              </p>
+            </div>
+            <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2">
+              <p className="text-[11px] text-sky-700">Digantikan</p>
+              <p className="text-lg font-bold text-sky-900">
+                {summary.piketSummary.digantikan}
+              </p>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+              <p className="text-[11px] text-amber-700">Jam Kosong</p>
+              <p className="text-lg font-bold text-amber-900">
+                {summary.piketSummary.kosong}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2">
+              <p className="text-[11px] text-slate-600">Dibatalkan</p>
+              <p className="text-lg font-bold text-slate-800">
+                {summary.piketSummary.dibatalkan}
+              </p>
+            </div>
+          </div>
+        </section>
       ) : null}
 
       {/* Dashboard Khusus Wali Kelas (juga tampil bila akun guru merangkap wali kelas) */}
@@ -170,10 +356,16 @@ export function DashboardOverview({
 
             <div className="flex flex-wrap items-center gap-2">
               <Link
-                href={`/laporan/bulanan?kelas=${homeroom.classId}`}
+                href={`/laporan/harian-sekolah?kelas=${homeroom.classId}`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                Rekap Harian Sekolah
+              </Link>
+              <Link
+                href={`/laporan/mapel?kelas=${homeroom.classId}`}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Rekap Bulanan
+                Rekap Mapel
               </Link>
               <Link
                 href={`/laporan?kelas=${homeroom.classId}`}

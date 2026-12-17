@@ -32,6 +32,8 @@ async function UsersContent() {
     { data: profileRows },
     { data: classRows },
     { data: teacherLinks },
+    { data: piketRows },
+    { data: scheduleRows },
     { data: authUsersData },
   ] = await Promise.all([
     supabase
@@ -44,6 +46,14 @@ async function UsersContent() {
       .order('grade', { ascending: true })
       .order('class_name', { ascending: true }),
     supabase.from('class_teachers').select('teacher_id, class_id'),
+    supabase
+      .from('piket_assignments')
+      .select('teacher_id, day_of_week, is_active')
+      .eq('is_active', true),
+    supabase
+      .from('lesson_schedules')
+      .select('teacher_id, class_id, subjects(subject_name)')
+      .eq('is_active', true),
     adminSdk.auth.admin.listUsers({ page: 1, perPage: 1000 }),
   ]);
 
@@ -70,9 +80,42 @@ async function UsersContent() {
     homeroomByUser.set(cls.homeroom_teacher_id, list);
   }
 
+  const piketByUser = new Map<string, number[]>();
+  for (const p of piketRows ?? []) {
+    const list = piketByUser.get(p.teacher_id) ?? [];
+    list.push(Number(p.day_of_week));
+    piketByUser.set(p.teacher_id, list);
+  }
+
+  const schedSubjectsByUser = new Map<string, Set<string>>();
+  const schedClassesByUser = new Map<string, Set<string>>();
+  for (const sch of scheduleRows ?? []) {
+    const subObj = Array.isArray(sch.subjects) ? sch.subjects[0] : sch.subjects;
+    if (subObj?.subject_name) {
+      const sSet = schedSubjectsByUser.get(sch.teacher_id) ?? new Set<string>();
+      sSet.add(subObj.subject_name);
+      schedSubjectsByUser.set(sch.teacher_id, sSet);
+    }
+    const cName = classNameMap.get(sch.class_id);
+    if (cName) {
+      const cSet = schedClassesByUser.get(sch.teacher_id) ?? new Set<string>();
+      cSet.add(cName);
+      schedClassesByUser.set(sch.teacher_id, cSet);
+    }
+  }
+
   const users: UserRowItem[] = ((profileRows ?? []) as Profile[]).map((p) => {
     const tIds = teachingByUser.get(p.id) ?? [];
     const hIds = homeroomByUser.get(p.id) ?? [];
+    const pDays = Array.from(new Set(piketByUser.get(p.id) ?? [])).sort(
+      (a, b) => a - b
+    );
+    const subjectNames = Array.from(
+      schedSubjectsByUser.get(p.id) ?? new Set<string>()
+    ).sort((a, b) => a.localeCompare(b));
+    const scheduleClassNames = Array.from(
+      schedClassesByUser.get(p.id) ?? new Set<string>()
+    ).sort((a, b) => a.localeCompare(b));
     return {
       id: p.id,
       email: emailById.get(p.id) ?? '—',
@@ -87,6 +130,9 @@ async function UsersContent() {
       homeroomClassNames: hIds
         .map((cid) => classNameMap.get(cid))
         .filter((name): name is string => Boolean(name)),
+      piketDays: pDays,
+      subjectNames,
+      scheduleClassNames,
     };
   });
 

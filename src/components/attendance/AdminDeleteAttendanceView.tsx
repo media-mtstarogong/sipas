@@ -13,7 +13,9 @@ import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import {
   deleteAttendanceScopeAction,
+  deleteSubjectAttendanceScopeAction,
   previewDeleteAttendanceScopeAction,
+  previewDeleteSubjectAttendanceScopeAction,
 } from '@/app/(protected)/absensi/actions';
 import { Alert } from '@/components/ui/Alert';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -55,6 +57,7 @@ interface AdminDeleteAttendanceViewProps {
 
 type PeriodMode = 'daily' | 'monthly' | 'semester' | 'custom';
 type TargetMode = 'class' | 'student';
+type SourceMode = 'subject' | 'legacy';
 
 export function AdminDeleteAttendanceView({
   todayIso,
@@ -69,6 +72,7 @@ export function AdminDeleteAttendanceView({
   const activeAy =
     academicYears.find((y) => y.is_active) ?? academicYears[0] ?? null;
 
+  const [sourceMode, setSourceMode] = useState<SourceMode>('subject');
   const [periodMode, setPeriodMode] = useState<PeriodMode>('daily');
   const [targetMode, setTargetMode] = useState<TargetMode>('class');
 
@@ -185,12 +189,16 @@ export function AdminDeleteAttendanceView({
 
     setLoadingPreview(true);
     try {
-      const res = await previewDeleteAttendanceScopeAction({
+      const payload = {
         startDate: computedRange.startDate,
         endDate: computedRange.endDate,
         classId: selectedClassId === 'ALL' ? null : selectedClassId,
         studentId: targetMode === 'student' ? effectiveStudentId : null,
-      });
+      };
+      const res =
+        sourceMode === 'subject'
+          ? await previewDeleteSubjectAttendanceScopeAction(payload)
+          : await previewDeleteAttendanceScopeAction(payload);
 
       if (!res.ok) {
         setFeedback({
@@ -216,13 +224,17 @@ export function AdminDeleteAttendanceView({
     setDeleting(true);
     setFeedback(null);
     try {
-      const res = await deleteAttendanceScopeAction({
+      const payload = {
         startDate: previewResult.startDate,
         endDate: previewResult.endDate,
         classId: selectedClassId === 'ALL' ? null : selectedClassId,
         studentId: targetMode === 'student' ? effectiveStudentId : null,
         reason,
-      });
+      };
+      const res =
+        sourceMode === 'subject'
+          ? await deleteSubjectAttendanceScopeAction(payload)
+          : await deleteAttendanceScopeAction(payload);
 
       setConfirmOpen(false);
       setFeedback({
@@ -299,6 +311,45 @@ export function AdminDeleteAttendanceView({
 
       {/* Form Filter Periode & Target */}
       <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+        {/* 0. Sumber Data Presensi */}
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+            0. Sumber Data Presensi
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('subject');
+                resetPreview();
+              }}
+              className={cn(
+                'rounded-xl px-3.5 py-2 text-xs font-semibold transition',
+                sourceMode === 'subject'
+                  ? 'bg-[#0f294a] text-white'
+                  : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              )}
+            >
+              Presensi Per Mata Pelajaran (Aktif)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('legacy');
+                resetPreview();
+              }}
+              className={cn(
+                'rounded-xl px-3.5 py-2 text-xs font-semibold transition',
+                sourceMode === 'legacy'
+                  ? 'bg-[#0f294a] text-white'
+                  : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              )}
+            >
+              Presensi Jam Pertama (Arsip Lama)
+            </button>
+          </div>
+        </div>
+
         {/* 1. Pilih Jenis Periode */}
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-600">

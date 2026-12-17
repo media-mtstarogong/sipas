@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation';
 import { connection } from 'next/server';
 import { getSupabasePublicEnv } from '@/lib/supabase/config';
 import { createClient } from '@/lib/supabase/server';
-import type { AuthContextUser } from '@/types/auth';
+import type { AuthContextUser, UserCapabilities } from '@/types/auth';
 import type { Profile, UserRole } from '@/types/database';
 
 export type ServerAuthResult =
@@ -57,7 +57,7 @@ export async function requireServerAuth(): Promise<ServerAuthResult> {
 }
 
 /**
- * Guard khusus halaman staf (Admin, Guru, Wali Kelas, Kepala Madrasah).
+ * Guard khusus halaman staf (Admin, Guru, Wali Kelas, Guru Piket, Kepala Madrasah).
  * Akun siswa/orang tua langsung diarahkan ke portal kehadirannya di /dashboard.
  */
 export async function requireStaffServerAuth(): Promise<ServerAuthResult> {
@@ -66,6 +66,83 @@ export async function requireStaffServerAuth(): Promise<ServerAuthResult> {
     redirect('/dashboard');
   }
   return auth;
+}
+
+/**
+ * Menghitung gabungan hak akses pengguna dari role utama + seluruh penugasan aktifnya
+ * (Wali Kelas, Guru Mata Pelajaran di jadwal / pengganti, serta jadwal Guru Piket).
+ */
+export async function getUserCapabilities(
+  user: AuthContextUser
+): Promise<UserCapabilities> {
+  const role = user.profile.role;
+  const isAdmin = role === 'admin';
+  const isPrincipal = role === 'kepala';
+  const isStudent = role === 'siswa';
+
+  if (isStudent) {
+    return {
+      role,
+      isAdmin: false,
+      isPrincipal: false,
+      isGuruMapel: false,
+      isWaliKelas: false,
+      isGuruPiket: false,
+      isStudent: true,
+      homeroomClassIds: [],
+      piketDays: [],
+      teachingScheduleCount: 0,
+    };
+  }
+
+  const supabase = await createClient();
+
+  const [homeroomRes, scheduleRes, piketRes, subRes] = await Promise.all([
+    supabase
+      .from('classes')
+      .select('id')
+      .eq('homeroom_teacher_id', user.id),
+    supabase
+      .from('lesson_schedules')
+      .select('id', { count: 'exact', head: true })
+      .eq('teacher_id', user.id)
+      .eq('is_active', true),
+    supabase
+      .from('piket_assignments')
+      .select('day_of_week')
+      .eq('teacher_id', user.id)
+      .eq('is_active', true),
+    supabase
+      .from('teacher_monitoring_records')
+      .select('id', { count: 'exact', head: true })
+      .eq('substitute_teacher_id', user.id)
+      .eq('status', 'digantikan'),
+  ]);
+
+  const homeroomClassIds = (homeroomRes.data ?? []).map((c) => c.id);
+  const teachingScheduleCount = scheduleRes.count ?? 0;
+  const subCount = subRes.count ?? 0;
+  const piketDays = Array.from(
+    new Set((piketRes.data ?? []).map((p) => Number(p.day_of_week)))
+  ).sort((a, b) => a - b);
+
+  const isWaliKelas = role === 'wali' || homeroomClassIds.length > 0;
+  const isGuruMapel =
+    role === 'guru' || teachingScheduleCount > 0 || subCount > 0;
+  const isGuruPiket = role === 'piket' || piketDays.length > 0;
+
+  return {
+    role,
+    isAdmin,
+    isPrincipal,
+    isGuruMapel,
+    isWaliKelas,
+    isGuruPiket,
+    isStudent: false,
+    homeroomClassIds,
+    piketDays,
+    teachingScheduleCount,
+  };
 }
 
 /**
@@ -85,6 +162,25 @@ export async function requireServerRole(
   }
 
   return auth.user;
+}
+
+/**
+ * Memastikan halaman/komponen hanya dapat diakses jika pengguna memenuhi gabungan kapabilitas tertentu.
+ */
+export async function requireServerCapability(
+  predicate: (caps: UserCapabilities) => boolean
+): Promise<{ user: AuthContextUser; capabilities: UserCapabilities }> {
+  const auth = await requireServerAuth();
+  if (!auth.isConfigured) {
+    redirect('/login');
+  }
+
+  const capabilities = await getUserCapabilities(auth.user);
+  if (!predicate(capabilities)) {
+    redirect('/dashboard');
+  }
+
+  return { user: auth.user, capabilities };
 }
 
 /**
@@ -135,7 +231,8 @@ export async function verifyServerAdmin(): Promise<
     return {
       ok: false,
       status: 403,
-      message: 'Akses ditolak. Hanya Administrator yang diizinkan melakukan tindakan ini.',
+      message:
+        'Akses ditolak. Hanya Administrator yang diizinkan melakukan tindakan ini.',
     };
   }
 

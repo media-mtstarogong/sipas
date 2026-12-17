@@ -20,6 +20,7 @@ export interface CreateUserInput {
   is_active: boolean;
   teachingClassIds: string[];
   homeroomClassIds: string[];
+  piketDays?: number[];
 }
 
 export interface UpdateUserInput {
@@ -29,6 +30,7 @@ export interface UpdateUserInput {
   new_password?: string;
   teachingClassIds: string[];
   homeroomClassIds: string[];
+  piketDays?: number[];
 }
 
 function sanitizeUuidList(ids: string[]): string[] {
@@ -39,18 +41,29 @@ function sanitizeUuidList(ids: string[]): string[] {
 
 async function syncTeacherAndHomeroomAssignments(params: {
   userId: string;
+  adminId: string;
   role: UserRole;
   teachingClassIds: string[];
   homeroomClassIds: string[];
+  piketDays: number[];
 }) {
   const supabase = await createClient();
-  const { userId, role } = params;
-  const canHoldClassTasks = role === 'guru' || role === 'wali';
-  const cleanTeaching = canHoldClassTasks
+  const { userId, adminId, role } = params;
+  const canHoldStaffDuties = role === 'guru' || role === 'wali' || role === 'piket';
+  const cleanTeaching = canHoldStaffDuties
     ? sanitizeUuidList(params.teachingClassIds)
     : [];
-  const cleanHomeroom = canHoldClassTasks
+  const cleanHomeroom = canHoldStaffDuties
     ? sanitizeUuidList(params.homeroomClassIds)
+    : [];
+  const cleanPiketDays = canHoldStaffDuties
+    ? Array.from(
+        new Set(
+          params.piketDays
+            .map((d) => Number(d))
+            .filter((d) => Number.isInteger(d) && d >= 1 && d <= 5)
+        )
+      ).sort((a, b) => a - b)
     : [];
 
   // 1. Sinkronisasi class_teachers
@@ -75,6 +88,19 @@ async function syncTeacherAndHomeroomAssignments(params: {
       .from('classes')
       .update({ homeroom_teacher_id: userId })
       .in('id', cleanHomeroom);
+  }
+
+  // 3. Sinkronisasi piket_assignments (Senin-Jumat)
+  await supabase.from('piket_assignments').delete().eq('teacher_id', userId);
+  if (cleanPiketDays.length > 0) {
+    await supabase.from('piket_assignments').insert(
+      cleanPiketDays.map((day) => ({
+        teacher_id: userId,
+        day_of_week: day,
+        is_active: true,
+        created_by: adminId,
+      }))
+    );
   }
 }
 
@@ -145,13 +171,17 @@ export async function createUserAction(
 
   await syncTeacherAndHomeroomAssignments({
     userId,
+    adminId: auth.user.id,
     role: input.role,
     teachingClassIds: input.teachingClassIds,
     homeroomClassIds: input.homeroomClassIds,
+    piketDays: input.piketDays ?? [],
   });
 
   revalidatePath('/pengguna');
   revalidatePath('/kelas');
+  revalidatePath('/jadwal');
+  revalidatePath('/monitoring-guru');
   revalidatePath('/dashboard');
 
   return {
@@ -231,13 +261,17 @@ export async function updateUserAction(
 
   await syncTeacherAndHomeroomAssignments({
     userId: targetUserId,
+    adminId: auth.user.id,
     role: input.role,
     teachingClassIds: input.teachingClassIds,
     homeroomClassIds: input.homeroomClassIds,
+    piketDays: input.piketDays ?? [],
   });
 
   revalidatePath('/pengguna');
   revalidatePath('/kelas');
+  revalidatePath('/jadwal');
+  revalidatePath('/monitoring-guru');
   revalidatePath('/dashboard');
 
   return {

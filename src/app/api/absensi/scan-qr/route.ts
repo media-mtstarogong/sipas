@@ -11,6 +11,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface ScanPayload {
   token?: string;
+  scheduleId?: string;
   classId?: string;
   attendanceDate?: string;
 }
@@ -43,9 +44,9 @@ export async function POST(request: Request) {
     .eq('id', user.id)
     .single<Pick<Profile, 'id' | 'full_name' | 'role' | 'is_active'>>();
 
-  if (!profile || !profile.is_active) {
+  if (!profile || !profile.is_active || profile.role === 'siswa') {
     return NextResponse.json(
-      { error: 'Akun Anda berstatus nonaktif.' },
+      { error: 'Akun Anda tidak aktif atau tidak berwenang memindai QR.' },
       { status: 403 }
     );
   }
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
   }
 
   const rawToken = String(body.token ?? '').trim();
+  const scheduleId = String(body.scheduleId ?? '').trim();
   const classId = String(body.classId ?? '').trim();
   const attendanceDate = String(body.attendanceDate ?? '').trim();
 
@@ -71,53 +73,22 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!isValidUuid(classId) || !ISO_DATE_RE.test(attendanceDate)) {
+  if (!ISO_DATE_RE.test(attendanceDate)) {
     return NextResponse.json(
-      { error: 'Kelas atau tanggal presensi tidak valid.' },
+      { error: 'Tanggal presensi tidak valid.' },
       { status: 400 }
     );
   }
 
-  // Periksa kewenangan menulis presensi untuk kelas & tanggal ini
-  let isAuthorizedWriter = profile.role === 'admin';
-  if (!isAuthorizedWriter) {
-    const [{ data: teacherLink }, { data: subSession }] = await Promise.all([
-      supabase
-        .from('class_teachers')
-        .select('id')
-        .eq('class_id', classId)
-        .eq('teacher_id', user.id)
-        .maybeSingle(),
-      supabase
-        .from('attendance_sessions')
-        .select('id, is_substitute, taken_by, session_status')
-        .eq('class_id', classId)
-        .eq('attendance_date', attendanceDate)
-        .maybeSingle(),
-    ]);
-
-    if (
-      teacherLink ||
-      (subSession &&
-        subSession.is_substitute &&
-        subSession.taken_by === user.id &&
-        subSession.session_status === 'draft')
-    ) {
-      isAuthorizedWriter = true;
-    }
-  }
-
-  if (!isAuthorizedWriter) {
+  const isSubjectMode = isValidUuid(scheduleId);
+  if (!isSubjectMode && !isValidUuid(classId)) {
     return NextResponse.json(
-      {
-        error:
-          'Anda tidak memiliki tugas presensi jam pertama di kelas ini. Gunakan fitur Guru Pengganti jika mengambil alih.',
-      },
-      { status: 403 }
+      { error: 'Jadwal pelajaran atau kelas wajib dipilih.' },
+      { status: 400 }
     );
   }
 
-  // Validasi token QR menggunakan hash SHA-256 di server
+  // Validasi token QR menggunakan hash SHA-256 di server (kartu QR siswa yang sudah ada)
   const tokenHash = hashQrToken(rawToken);
   const adminSdk = createAdminClient();
 
@@ -154,20 +125,234 @@ export async function POST(request: Request) {
     );
   }
 
+  // === MODE BARU: PRESENSI PER MATA PELAJARAN ===
+  if (isSubjectMode) {
+    const [{ data: sched }, { data: monitoring }, { data: existingSession }] =
+      await Promise.all([
+        supabase
+          .from('lesson_schedules')
+          .select(
+            'id, academic_year_id, class_id, subject_id, teacher_id, day_of_week, period_number, start_time, end_time, is_active'
+          )
+          .eq('id', scheduleId)
+          .maybeSingle(),
+        supabase
+          .from('teacher_monitoring_records')
+          .select('status, substitute_teacher_id')
+          .eq('schedule_id', scheduleId)
+          .eq('monitoring_date', attendanceDate)
+          .maybeSingle(),
+        supabase
+          .from('subject_attendance_sessions')
+          .select('id, session_status, is_substitute, taken_by')
+          .eq('schedule_id', scheduleId)
+          .eq('attendance_date', attendanceDate)
+          .maybeSingle(),
+      ]);
+
+    if (!sched || !sched.is_active) {
+      return NextResponse.json(
+        { error: 'Jadwal pelajaran tidak ditemukan atau tidak aktif.' },
+        { status: 404 }
+      );
+    }
+
+    if (monitoring?.status === 'dibatalkan' || monitoring?.status === 'kosong') {
+      return NextResponse.json(
+        {
+          error: `Jadwal ini tercatat "${monitoring.status === 'dibatalkan' ? 'Jadwal Dibatalkan' : 'Jam Pelajaran Kosong'}" oleh Guru Piket.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const isPiketSubstitute =
+      monitoring?.status === 'digantikan' &&
+      monitoring.substitute_teacher_id === user.id;
+
+    const canWrite =
+      profile.role === 'admin' ||
+      sched.teacher_id === user.id ||
+      isPiketSubstitute ||
+      Boolean(
+        existingSession &&
+          existingSession.is_substitute &&
+          existingSession.taken_by === user.id &&
+          existingSession.session_status === 'draft'
+      );
+
+    if (!canWrite) {
+      return NextResponse.json(
+        {
+          error:
+            'Anda tidak berwenang melakukan presensi pada jadwal mata pelajaran ini.',
+        },
+        { status: 403 }
+      );
+    }
+
+    if (studentObj.class_id !== sched.class_id) {
+      const clsObj = Array.isArray(studentObj.classes)
+        ? studentObj.classes[0]
+        : studentObj.classes;
+      const otherClassName = clsObj?.class_name ?? 'kelas lain';
+      return NextResponse.json(
+        {
+          error: `QR Code milik ${studentObj.full_name} (${otherClassName}), tidak sesuai dengan kelas pada jadwal ini.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    let session = existingSession;
+    if (!session) {
+      const { data: created, error: sesErr } = await supabase
+        .from('subject_attendance_sessions')
+        .insert({
+          schedule_id: sched.id,
+          academic_year_id: sched.academic_year_id,
+          class_id: sched.class_id,
+          subject_id: sched.subject_id,
+          scheduled_teacher_id: sched.teacher_id,
+          attendance_date: attendanceDate,
+          period_number: sched.period_number,
+          start_time: sched.start_time,
+          end_time: sched.end_time,
+          created_by: user.id,
+          taken_by: user.id,
+          is_substitute: isPiketSubstitute,
+          substitute_reason: isPiketSubstitute
+            ? 'Ditugaskan sebagai guru pengganti oleh Guru Piket'
+            : null,
+          taken_over_at: isPiketSubstitute ? new Date().toISOString() : null,
+          session_status: 'draft',
+        })
+        .select('id, session_status, is_substitute, taken_by')
+        .single();
+
+      if (sesErr || !created) {
+        return NextResponse.json(
+          { error: `Gagal membuka sesi presensi: ${sesErr?.message}` },
+          { status: 500 }
+        );
+      }
+      session = created;
+    }
+
+    if (session.session_status === 'finalized') {
+      return NextResponse.json(
+        { error: 'Sesi presensi mata pelajaran ini sudah berstatus Final.' },
+        { status: 400 }
+      );
+    }
+
+    // Cegah pencatatan ganda pada pemindaian ulang
+    const { data: existingRecord } = await supabase
+      .from('subject_attendance_records')
+      .select('id, status, notes')
+      .eq('session_id', session.id)
+      .eq('student_id', studentObj.id)
+      .maybeSingle();
+
+    if (existingRecord) {
+      return NextResponse.json({
+        ok: true,
+        alreadyRecorded: true,
+        student: {
+          id: studentObj.id,
+          nis: studentObj.nis,
+          full_name: studentObj.full_name,
+        },
+        status: existingRecord.status,
+        notes: existingRecord.notes ?? '',
+        message: `${studentObj.full_name} sudah tercatat pada jam pelajaran ini dengan status ${existingRecord.status}.`,
+      });
+    }
+
+    const { error: insertErr } = await supabase
+      .from('subject_attendance_records')
+      .insert({
+        session_id: session.id,
+        class_id: sched.class_id,
+        student_id: studentObj.id,
+        status: 'H',
+        notes: null,
+      });
+
+    if (insertErr) {
+      return NextResponse.json(
+        { error: `Gagal mencatat presensi: ${insertErr.message}` },
+        { status: 500 }
+      );
+    }
+
+    revalidatePath('/absensi');
+    revalidatePath('/dashboard');
+
+    return NextResponse.json({
+      ok: true,
+      alreadyRecorded: false,
+      student: {
+        id: studentObj.id,
+        nis: studentObj.nis,
+        full_name: studentObj.full_name,
+      },
+      status: 'H',
+      notes: '',
+      message: `${studentObj.full_name} (NIS ${studentObj.nis}) tercatat Hadir (H).`,
+    });
+  }
+
+  // === FALLBACK KOMPATIBILITAS LAMA (classId) ===
+  let isAuthorizedWriter = profile.role === 'admin';
+  if (!isAuthorizedWriter) {
+    const [{ data: teacherLink }, { data: subSession }] = await Promise.all([
+      supabase
+        .from('class_teachers')
+        .select('id')
+        .eq('class_id', classId)
+        .eq('teacher_id', user.id)
+        .maybeSingle(),
+      supabase
+        .from('attendance_sessions')
+        .select('id, is_substitute, taken_by, session_status')
+        .eq('class_id', classId)
+        .eq('attendance_date', attendanceDate)
+        .maybeSingle(),
+    ]);
+
+    if (
+      teacherLink ||
+      (subSession &&
+        subSession.is_substitute &&
+        subSession.taken_by === user.id &&
+        subSession.session_status === 'draft')
+    ) {
+      isAuthorizedWriter = true;
+    }
+  }
+
+  if (!isAuthorizedWriter) {
+    return NextResponse.json(
+      {
+        error: 'Anda tidak memiliki tugas presensi pada kelas ini.',
+      },
+      { status: 403 }
+    );
+  }
+
   if (studentObj.class_id !== classId) {
     const clsObj = Array.isArray(studentObj.classes)
       ? studentObj.classes[0]
       : studentObj.classes;
-    const otherClassName = clsObj?.class_name ?? 'kelas lain';
     return NextResponse.json(
       {
-        error: `QR Code milik ${studentObj.full_name} (${otherClassName}), tidak sesuai dengan kelas yang sedang diabsen.`,
+        error: `QR Code milik ${studentObj.full_name} (${clsObj?.class_name ?? 'kelas lain'}), tidak sesuai dengan kelas yang sedang diabsen.`,
       },
       { status: 400 }
     );
   }
 
-  // Cari tahun pelajaran yang mencakup tanggal presensi
   const { data: academicYear } = await supabase
     .from('academic_years')
     .select('id')
@@ -186,7 +371,6 @@ export async function POST(request: Request) {
     );
   }
 
-  // Ambil atau buat satu sesi presensi draft untuk (classId, attendanceDate)
   let { data: session } = await supabase
     .from('attendance_sessions')
     .select('id, session_status')
@@ -224,7 +408,6 @@ export async function POST(request: Request) {
     );
   }
 
-  // Cegah pencatatan ganda pada pemindaian ulang
   const { data: existingRecord } = await supabase
     .from('attendance_records')
     .select('id, status, notes')

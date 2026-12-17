@@ -24,6 +24,8 @@ import { Modal } from '@/components/ui/Modal';
 import {
   ROLE_BADGE_CLASSES,
   ROLE_LABELS,
+  SCHOOL_DAY_LABELS,
+  SCHOOL_DAY_OPTIONS,
   STUDENT_INTERNAL_EMAIL_DOMAIN,
 } from '@/lib/auth/constants';
 import { cn } from '@/lib/utils/cn';
@@ -39,6 +41,9 @@ export interface UserRowItem {
   teachingClassNames: string[];
   homeroomClassIds: string[];
   homeroomClassNames: string[];
+  piketDays: number[];
+  subjectNames: string[];
+  scheduleClassNames: string[];
 }
 
 export interface ClassRefOption {
@@ -77,6 +82,7 @@ export function UserManagement({
   const [isActive, setIsActive] = useState(true);
   const [teachingIds, setTeachingIds] = useState<string[]>([]);
   const [homeroomIds, setHomeroomIds] = useState<string[]>([]);
+  const [piketDays, setPiketDays] = useState<number[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -108,6 +114,7 @@ export function UserManagement({
     setIsActive(true);
     setTeachingIds([]);
     setHomeroomIds([]);
+    setPiketDays([]);
     setFormError(null);
     setModalOpen(true);
   }
@@ -121,6 +128,7 @@ export function UserManagement({
     setIsActive(item.is_active);
     setTeachingIds(item.teachingClassIds);
     setHomeroomIds(item.homeroomClassIds);
+    setPiketDays(item.piketDays);
     setFormError(null);
     setModalOpen(true);
   }
@@ -139,6 +147,7 @@ export function UserManagement({
             new_password: password || undefined,
             teachingClassIds: teachingIds,
             homeroomClassIds: homeroomIds,
+            piketDays,
           })
         : await createUserAction({
             email,
@@ -148,6 +157,7 @@ export function UserManagement({
             is_active: isActive,
             teachingClassIds: teachingIds,
             homeroomClassIds: homeroomIds,
+            piketDays,
           });
 
       if (!res.ok) {
@@ -247,8 +257,9 @@ export function UserManagement({
           >
             <option value="all">Semua Role</option>
             <option value="admin">Administrator</option>
-            <option value="guru">Guru</option>
+            <option value="guru">Guru Mata Pelajaran</option>
             <option value="wali">Wali Kelas</option>
+            <option value="piket">Guru Piket</option>
             <option value="kepala">Kepala Madrasah</option>
             <option value="siswa">Siswa / Orang Tua</option>
           </select>
@@ -324,18 +335,51 @@ export function UserManagement({
                                 {user.homeroomClassNames.join(', ')}
                               </p>
                             ) : null}
-                            {user.teachingClassNames.length > 0 ? (
+                            {user.subjectNames.length > 0 ? (
+                              <p>
+                                <span className="font-semibold text-indigo-700">
+                                  Mapel ({user.subjectNames.length}):
+                                </span>{' '}
+                                {user.subjectNames.join(', ')}
+                              </p>
+                            ) : null}
+                            {user.scheduleClassNames.length > 0 ? (
                               <p>
                                 <span className="font-semibold text-sky-700">
-                                  Mengajar:
+                                  Kelas Jadwal:
+                                </span>{' '}
+                                {user.scheduleClassNames.length >= classes.length &&
+                                classes.length > 0
+                                  ? `Seluruh Kelas (${user.scheduleClassNames.join(', ')})`
+                                  : user.scheduleClassNames.join(', ')}
+                              </p>
+                            ) : user.teachingClassNames.length > 0 ? (
+                              <p>
+                                <span className="font-semibold text-sky-700">
+                                  Kelas Arsip:
                                 </span>{' '}
                                 {user.teachingClassNames.join(', ')}
                               </p>
                             ) : null}
+                            {user.piketDays.length > 0 || user.role === 'piket' ? (
+                              <p>
+                                <span className="font-semibold text-amber-700">
+                                  Piket:
+                                </span>{' '}
+                                {user.piketDays.length > 0
+                                  ? user.piketDays
+                                      .map((d) => SCHOOL_DAY_LABELS[d])
+                                      .join(', ')
+                                  : 'Senin–Jumat'}
+                              </p>
+                            ) : null}
                             {user.homeroomClassNames.length === 0 &&
-                            user.teachingClassNames.length === 0 ? (
-                              <span className="text-amber-700">
-                                Belum ditugaskan ke kelas
+                            user.teachingClassNames.length === 0 &&
+                            user.subjectNames.length === 0 &&
+                            user.piketDays.length === 0 &&
+                            user.role !== 'piket' ? (
+                              <span className="text-slate-500">
+                                Penugasan jadwal diatur di menu Jadwal Pelajaran
                               </span>
                             ) : null}
                           </div>
@@ -453,8 +497,9 @@ export function UserManagement({
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
               >
                 <option value="admin">Administrator</option>
-                <option value="guru">Guru</option>
+                <option value="guru">Guru Mata Pelajaran</option>
                 <option value="wali">Wali Kelas</option>
+                <option value="piket">Guru Piket</option>
                 <option value="kepala">Kepala Madrasah</option>
                 {editingUser?.role === 'siswa' ? (
                   <option value="siswa">Siswa / Orang Tua</option>
@@ -484,15 +529,55 @@ export function UserManagement({
             </div>
           </div>
 
-          {role === 'guru' || role === 'wali' ? (
+          {role === 'guru' || role === 'wali' || role === 'piket' ? (
             <div className="space-y-4">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-900">
+                  Penugasan Hari Piket (Guru Piket)
+                </p>
+                <p className="mt-0.5 text-xs text-amber-800">
+                  Satu akun dapat merangkap Guru Mata Pelajaran, Wali Kelas, dan
+                  Guru Piket. Pilih hari tugas piket (Senin–Jumat).
+                </p>
+                <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
+                  {SCHOOL_DAY_OPTIONS.map((d) => {
+                    const checked = piketDays.includes(d.value);
+                    return (
+                      <label
+                        key={d.value}
+                        className={cn(
+                          'flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition',
+                          checked
+                            ? 'border-amber-500 bg-amber-100 text-amber-950'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPiketDays((prev) =>
+                              prev.includes(d.value)
+                                ? prev.filter((x) => x !== d.value)
+                                : [...prev, d.value].sort((a, b) => a - b)
+                            )
+                          }
+                          className="sr-only"
+                        />
+                        {d.label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-sky-900">
-                  Penugasan Guru Jam Pertama (Isi Presensi)
+                  Penugasan Kelas (Kompatibilitas Arsip)
                 </p>
                 <p className="mt-0.5 text-xs text-sky-800">
-                  Pilih kelas di mana akun ini bertugas mengisi & memfinalisasi
-                  presensi harian pada jam pelajaran pertama.
+                  Untuk jadwal mengajar per mata pelajaran, atur langsung di menu
+                  Jadwal Pelajaran atau Impor Excel Jadwal.
                 </p>
                 <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
                   {classes.map((cls) => {

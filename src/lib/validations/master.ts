@@ -207,8 +207,39 @@ export function validateAcademicYearInput(
   };
 }
 
-const VALID_ROLES: UserRole[] = ['admin', 'guru', 'wali', 'kepala', 'siswa'];
+const VALID_ROLES: UserRole[] = [
+  'admin',
+  'guru',
+  'wali',
+  'piket',
+  'kepala',
+  'siswa',
+];
 
 export function isValidUserRole(value: string): value is UserRole {
   return VALID_ROLES.includes(value as UserRole);
+}
+
+export function normalizeScheduleTime(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim().replace('.', ':');
+  const match = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return null;
+  const h = Number.parseInt(match[1], 10);
+  const m = Number.parseInt(match[2], 10);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseSchoolDayOfWeek(value: unknown): 1 | 2 | 3 | 4 | 5 | null {
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  if (raw === '1' || raw === 'senin' || raw === 'sen') return 1;
+  if (raw === '2' || raw === 'selasa' || raw === 'sel') return 2;
+  if (raw === '3' || raw === 'rabu' || raw === 'rab') return 3;
+  if (raw === '4' || raw === 'kamis' || raw === 'kam') return 4;
+  if (raw === '5' || raw === 'jumat' || raw === "jum'at" || raw === 'jum')
+    return 5;
+  return null;
 }

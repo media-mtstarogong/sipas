@@ -112,14 +112,57 @@ async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
   let dailyRows: StudentDailyHistoryRow[] = [];
 
   if (selectedStudentId) {
-    const { data: rawRecords } = await supabase
-      .from('attendance_records')
-      .select(
-        'id, status, notes, class_id, attendance_sessions!inner(attendance_date, session_status, created_by, taken_by, is_substitute)'
-      )
-      .eq('student_id', selectedStudentId)
-      .gte('attendance_sessions.attendance_date', startDate)
-      .lte('attendance_sessions.attendance_date', endDate);
+    interface SubjDetailJoinRow {
+      id: string;
+      status: AttendanceStatus;
+      notes: string | null;
+      class_id: string;
+      subject_attendance_sessions:
+        | {
+            attendance_date: string;
+            period_number: number;
+            session_status: 'draft' | 'finalized';
+            created_by: string;
+            taken_by: string | null;
+            is_substitute: boolean;
+            subjects:
+              | { subject_name: string }
+              | { subject_name: string }[]
+              | null;
+          }
+        | {
+            attendance_date: string;
+            period_number: number;
+            session_status: 'draft' | 'finalized';
+            created_by: string;
+            taken_by: string | null;
+            is_substitute: boolean;
+            subjects:
+              | { subject_name: string }
+              | { subject_name: string }[]
+              | null;
+          }[]
+        | null;
+    }
+
+    const [{ data: rawRecords }, { data: rawSubjRecords }] = await Promise.all([
+      supabase
+        .from('attendance_records')
+        .select(
+          'id, status, notes, class_id, attendance_sessions!inner(attendance_date, session_status, created_by, taken_by, is_substitute)'
+        )
+        .eq('student_id', selectedStudentId)
+        .gte('attendance_sessions.attendance_date', startDate)
+        .lte('attendance_sessions.attendance_date', endDate),
+      supabase
+        .from('subject_attendance_records')
+        .select(
+          'id, status, notes, class_id, subject_attendance_sessions!inner(attendance_date, period_number, session_status, created_by, taken_by, is_substitute, subjects(subject_name))'
+        )
+        .eq('student_id', selectedStudentId)
+        .gte('subject_attendance_sessions.attendance_date', startDate)
+        .lte('subject_attendance_sessions.attendance_date', endDate),
+    ]);
 
     const parsed = ((rawRecords ?? []) as RecordJoinRow[])
       .map((rec) => {
@@ -128,16 +171,23 @@ async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
           : rec.attendance_sessions;
         return { rec, ses };
       })
-      .filter((x) => Boolean(x.ses))
-      .sort((a, b) =>
-        b.ses!.attendance_date.localeCompare(a.ses!.attendance_date)
-      );
+      .filter((x) => Boolean(x.ses));
+
+    const parsedSubj = ((rawSubjRecords ?? []) as SubjDetailJoinRow[])
+      .map((rec) => {
+        const ses = Array.isArray(rec.subject_attendance_sessions)
+          ? rec.subject_attendance_sessions[0]
+          : rec.subject_attendance_sessions;
+        return { rec, ses };
+      })
+      .filter((x) => Boolean(x.ses));
 
     const teacherIds = Array.from(
       new Set(
-        parsed
-          .map((x) => x.ses!.taken_by ?? x.ses!.created_by)
-          .filter((id): id is string => Boolean(id))
+        [
+          ...parsed.map((x) => x.ses!.taken_by ?? x.ses!.created_by),
+          ...parsedSubj.map((x) => x.ses!.taken_by ?? x.ses!.created_by),
+        ].filter((id): id is string => Boolean(id))
       )
     );
 
@@ -154,7 +204,7 @@ async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
       )
     );
 
-    dailyRows = parsed.map(({ rec, ses }) => {
+    const legacyRows: StudentDailyHistoryRow[] = parsed.map(({ rec, ses }) => {
       counts[rec.status] += 1;
       const tId = ses!.taken_by ?? ses!.created_by;
       return {
@@ -168,6 +218,31 @@ async function StudentDetailContent({ searchParams }: StudentDetailPageProps) {
         isSubstitute: ses!.is_substitute,
       };
     });
+
+    const subjectRows: StudentDailyHistoryRow[] = parsedSubj.map(
+      ({ rec, ses }) => {
+        counts[rec.status] += 1;
+        const tId = ses!.taken_by ?? ses!.created_by;
+        const subObj = Array.isArray(ses!.subjects)
+          ? ses!.subjects[0]
+          : ses!.subjects;
+        const prefix = `[JP ${ses!.period_number} • ${subObj?.subject_name ?? 'Mapel'}]`;
+        return {
+          id: rec.id,
+          attendanceDate: ses!.attendance_date,
+          className: classMap.get(rec.class_id) ?? '—',
+          status: rec.status,
+          notes: [prefix, rec.notes ?? ''].filter(Boolean).join(' '),
+          sessionStatus: ses!.session_status,
+          takenByName: tId ? teacherMap.get(tId) ?? 'Guru Mapel' : 'Guru Mapel',
+          isSubstitute: ses!.is_substitute,
+        };
+      }
+    );
+
+    dailyRows = [...subjectRows, ...legacyRows].sort((a, b) =>
+      b.attendanceDate.localeCompare(a.attendanceDate)
+    );
   }
 
   const totalRecorded =

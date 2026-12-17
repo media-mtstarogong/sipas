@@ -1,6 +1,6 @@
 import { Suspense, type ReactNode } from 'react';
 import { AppShell } from '@/components/layout/AppShell';
-import { requireServerAuth } from '@/lib/auth/session';
+import { getUserCapabilities, requireServerAuth } from '@/lib/auth/session';
 import { formatJakartaDateLong, getJakartaDateISO } from '@/lib/utils/date';
 
 function ProtectedShellSkeleton() {
@@ -40,11 +40,14 @@ async function ProtectedShell({ children }: { children: ReactNode }) {
     );
   }
 
+  const capabilities = await getUserCapabilities(auth.user);
+
   return (
     <AppShell
       userName={auth.user.profile.full_name}
       userEmail={auth.user.email}
       role={auth.user.profile.role}
+      capabilities={capabilities}
       todayLabel={todayLabel}
       isSupabaseConfigured={true}
     >

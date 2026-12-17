@@ -17,10 +17,12 @@ import {
   ROLE_BADGE_CLASSES,
   ROLE_LABELS,
   STUDENT_INTERNAL_EMAIL_DOMAIN,
+  getNavItemsForCapabilities,
   getNavItemsForRole,
 } from '@/lib/auth/constants';
 import { createClient } from '@/lib/supabase/client';
 import { cn } from '@/lib/utils/cn';
+import type { UserCapabilities } from '@/types/auth';
 import type { UserRole } from '@/types/database';
 import { NavIcon } from './NavIcon';
 
@@ -28,6 +30,7 @@ interface AppShellProps {
   userName: string;
   userEmail: string;
   role: UserRole;
+  capabilities?: UserCapabilities;
   todayLabel: string;
   isSupabaseConfigured: boolean;
   children: ReactNode;
@@ -37,6 +40,7 @@ export function AppShell({
   userName,
   userEmail,
   role,
+  capabilities,
   todayLabel,
   isSupabaseConfigured,
   children,
@@ -47,7 +51,22 @@ export function AppShell({
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const navItems = getNavItemsForRole(role);
+  const navItems = capabilities
+    ? getNavItemsForCapabilities(capabilities)
+    : getNavItemsForRole(role);
+
+  const combinedBadges: string[] = [ROLE_LABELS[role]];
+  if (capabilities && !capabilities.isAdmin && !capabilities.isPrincipal) {
+    if (capabilities.isGuruMapel && role !== 'guru') {
+      combinedBadges.push('Guru Mapel');
+    }
+    if (capabilities.isWaliKelas && role !== 'wali') {
+      combinedBadges.push('Wali Kelas');
+    }
+    if (capabilities.isGuruPiket && role !== 'piket') {
+      combinedBadges.push('Guru Piket');
+    }
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -113,41 +132,47 @@ export function AppShell({
         aria-label="Navigasi utama"
         className="flex-1 space-y-1 overflow-y-auto px-3 py-4"
       >
-        <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-sky-300/60">
-          Menu Utama
-        </p>
-        {navItems.map((item) => {
+        {navItems.map((item, idx) => {
+          const prevSection = idx > 0 ? navItems[idx - 1].section : null;
+          const showSectionHeader =
+            Boolean(item.section) && item.section !== prevSection;
           const isActive =
             item.href === '/laporan'
               ? pathname === '/laporan'
               : pathname === item.href || pathname.startsWith(`${item.href}/`);
           return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={() => setMobileMenuOpen(false)}
-              className={cn(
-                'group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
-                isActive
-                  ? 'bg-sky-500/20 text-white shadow-sm ring-1 ring-sky-400/30'
-                  : 'text-sky-100/80 hover:bg-white/10 hover:text-white'
-              )}
-            >
-              <NavIcon
-                name={item.icon}
+            <div key={item.href}>
+              {showSectionHeader ? (
+                <p className="px-3 pb-1.5 pt-3 first:pt-0 text-[10px] font-semibold uppercase tracking-wider text-sky-300/60">
+                  {item.section}
+                </p>
+              ) : null}
+              <Link
+                href={item.href}
+                onClick={() => setMobileMenuOpen(false)}
                 className={cn(
-                  'h-4 w-4 shrink-0 transition',
+                  'group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition',
                   isActive
-                    ? 'text-emerald-300'
-                    : 'text-sky-300/75 group-hover:text-white'
+                    ? 'bg-sky-500/20 text-white shadow-sm ring-1 ring-sky-400/30'
+                    : 'text-sky-100/80 hover:bg-white/10 hover:text-white'
                 )}
-              />
-              <span className="truncate">
-                {role === 'siswa' && item.href === '/dashboard'
-                  ? 'Portal Kehadiran Anak'
-                  : item.label}
-              </span>
-            </Link>
+              >
+                <NavIcon
+                  name={item.icon}
+                  className={cn(
+                    'h-4 w-4 shrink-0 transition',
+                    isActive
+                      ? 'text-emerald-300'
+                      : 'text-sky-300/75 group-hover:text-white'
+                  )}
+                />
+                <span className="truncate">
+                  {role === 'siswa' && item.href === '/dashboard'
+                    ? 'Portal Kehadiran Anak'
+                    : item.label}
+                </span>
+              </Link>
+            </div>
           );
         })}
       </nav>
@@ -247,7 +272,7 @@ export function AppShell({
                   ROLE_BADGE_CLASSES[role]
                 )}
               >
-                {ROLE_LABELS[role]}
+                {combinedBadges.join(' • ')}
               </span>
             </div>
           </div>

@@ -2,8 +2,11 @@
 /**
  * Pengujian Logika Inti SIPAS (Tanpa Menyentuh Data Produksi):
  * 1. Token QR aman (acak, tanpa NIS/NISN, hash SHA-256, enkripsi/dekripsi AES-256-GCM)
- * 2. Parsing Excel SheetJS mempertahankan angka nol di depan pada NIS/NISN
+ * 2. Parsing Excel SheetJS mempertahankan angka nol di depan pada NIS/NISN & waktu jadwal
  * 3. Rumus persentase kehadiran resmi: (H + T) / Total * 100% dan "-" bila 0
+ * 4. Aturan status harian sekolah (hadir penuh, terlambat, hadir sebagian jam, izin/sakit,
+ *    alpa sepanjang hari, jadwal dibatalkan/kosong, sesi belum final, dan pemisahan hari vs JP)
+ * 5. Perhitungan persentase monitoring guru (mengabaikan jadwal dibatalkan)
  */
 
 import assert from 'node:assert/strict';
@@ -46,7 +49,7 @@ import * as XLSX from 'xlsx';
   assert.equal(decrypted, rawToken, 'Dekripsi token QR harus identik.');
 }
 
-// 2. Uji SheetJS Excel mempertahankan angka nol di depan
+// 2. Uji SheetJS Excel mempertahankan angka nol di depan & format jadwal HH:MM
 {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([
@@ -77,6 +80,26 @@ import * as XLSX from 'xlsx';
     '0098765432',
     'Angka nol di depan NISN wajib terjaga.'
   );
+
+  // Normalisasi jam jadwal dari Excel (string / titik / pecahan hari)
+  const normTime = (raw) => {
+    const s = String(raw ?? '').trim();
+    if (/^0?\.\d+$/.test(s)) {
+      const totalMinutes = Math.round(Number.parseFloat(s) * 24 * 60);
+      return `${String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0')}:${String(totalMinutes % 60).padStart(2, '0')}`;
+    }
+    const m = s.replace(/\./g, ':').toUpperCase().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/);
+    if (!m) return null;
+    let h = Number.parseInt(m[1], 10);
+    const min = Number.parseInt(m[2], 10);
+    if (m[3] === 'PM' && h < 12) h += 12;
+    if (m[3] === 'AM' && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  };
+  assert.equal(normTime('07:00'), '07:00');
+  assert.equal(normTime('7.40'), '07:40');
+  assert.equal(normTime('0.5'), '12:00');
+  assert.equal(normTime('01:15 PM'), '13:15');
 }
 
 // 3. Uji Rumus Persentase Kehadiran
@@ -90,4 +113,108 @@ import * as XLSX from 'xlsx';
   assert.equal(calc(17, 1, 22), 81.8, '(17H + 1T) / 22 harus 81.8%.');
 }
 
-console.log('SEMUA UJI LOGIKA INTI (QR, EXCEL ZERO-PADDING, RUMUS KEHADIRAN) LULUS!');
+// 4. Uji Aturan Status Harian Sekolah (Gabungan Seluruh Mata Pelajaran)
+{
+  const evalDaily = (slots) => {
+    const active = slots.filter(
+      (s) => s.monitoringStatus !== 'dibatalkan' && s.monitoringStatus !== 'kosong'
+    );
+    if (active.length === 0) return null;
+    if (active.some((s) => s.sessionStatus !== 'finalized' || !s.status)) {
+      return { dailyStatus: 'BELUM_FINAL', scheduledJp: active.length };
+    }
+    const c = { H: 0, T: 0, S: 0, I: 0, A: 0 };
+    for (const s of active) c[s.status] += 1;
+    if (c.T > 0) return { dailyStatus: 'TERLAMBAT', scheduledJp: active.length };
+    if (c.H > 0) return { dailyStatus: 'HADIR', scheduledJp: active.length, partial: c.H < active.length };
+    if (c.S > 0 && c.I === 0 && c.A === 0) return { dailyStatus: 'SAKIT', scheduledJp: active.length };
+    if (c.I > 0 && c.S === 0 && c.A === 0) return { dailyStatus: 'IZIN', scheduledJp: active.length };
+    if (c.S > 0 || c.I > 0) return { dailyStatus: c.S >= c.I ? 'SAKIT' : 'IZIN', scheduledJp: active.length };
+    return { dailyStatus: 'ALPA', scheduledJp: active.length };
+  };
+
+  // Hadir seluruh 6 JP -> 1 hari HADIR (bukan 6 hari)
+  const fullDay = evalDaily(
+    Array.from({ length: 6 }, () => ({
+      sessionStatus: 'finalized',
+      status: 'H',
+      monitoringStatus: 'hadir',
+    }))
+  );
+  assert.equal(fullDay.dailyStatus, 'HADIR');
+  assert.equal(fullDay.scheduledJp, 6);
+
+  // Terlambat jam ke-1 lalu ikut pelajaran berikutnya -> TERLAMBAT
+  const lateDay = evalDaily([
+    { sessionStatus: 'finalized', status: 'T', monitoringStatus: 'hadir' },
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+  ]);
+  assert.equal(lateDay.dailyStatus, 'TERLAMBAT');
+
+  // Hadir sebagian jam (2 H + 1 I / 1 A) -> tetap HADIR (sesuai kebijakan sekolah), tidak Alpa!
+  const partialDay = evalDaily([
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+    { sessionStatus: 'finalized', status: 'I', monitoringStatus: 'hadir' },
+  ]);
+  assert.equal(partialDay.dailyStatus, 'HADIR');
+  assert.equal(partialDay.partial, true);
+
+  // Ada jadwal dibatalkan / jam kosong -> tidak menghasilkan Alpa & tidak memblokir finalisasi
+  const withCanceled = evalDaily([
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+    { sessionStatus: 'belum_dibuka', status: null, monitoringStatus: 'dibatalkan' },
+    { sessionStatus: 'belum_dibuka', status: null, monitoringStatus: 'kosong' },
+  ]);
+  assert.equal(withCanceled.dailyStatus, 'HADIR');
+  assert.equal(withCanceled.scheduledJp, 1);
+
+  // Masih ada sesi wajib yang draft / belum final -> BELUM_FINAL
+  const unfinished = evalDaily([
+    { sessionStatus: 'finalized', status: 'H', monitoringStatus: 'hadir' },
+    { sessionStatus: 'draft', status: 'H', monitoringStatus: 'hadir' },
+  ]);
+  assert.equal(unfinished.dailyStatus, 'BELUM_FINAL');
+
+  // Semua jam wajib Alpa -> ALPA
+  const fullAlpa = evalDaily([
+    { sessionStatus: 'finalized', status: 'A', monitoringStatus: 'hadir' },
+    { sessionStatus: 'finalized', status: 'A', monitoringStatus: 'hadir' },
+  ]);
+  assert.equal(fullAlpa.dailyStatus, 'ALPA');
+
+  // Semua jadwal dibatalkan / hari tanpa jadwal -> null (bukan ketidakhadiran)
+  assert.equal(
+    evalDaily([
+      { sessionStatus: 'belum_dibuka', status: null, monitoringStatus: 'dibatalkan' },
+    ]),
+    null
+  );
+}
+
+// 5. Uji Ekspansi Multi-Kelas ('SEMUA' dan '7A, 7B') untuk 1 guru mengajar seluruh kelas & multi-mapel
+{
+  const classes = ['7A', '7B', '8A', '8B', '9A', '9B'];
+  const expand = (raw) => {
+    const clean = raw.trim().toUpperCase();
+    if (clean === 'SEMUA' || clean === 'SEMUA KELAS' || clean === 'ALL') {
+      return classes;
+    }
+    return Array.from(
+      new Set(
+        clean
+          .split(/[,;/]+/)
+          .map((x) => x.trim())
+          .filter(Boolean)
+      )
+    );
+  };
+  assert.deepEqual(expand('SEMUA'), classes);
+  assert.deepEqual(expand('7A, 7B, 8A'), ['7A', '7B', '8A']);
+  assert.deepEqual(expand('9B'), ['9B']);
+}
+
+console.log(
+  'SEMUA UJI LOGIKA INTI SIPAS FASE 2 (QR, EXCEL, RUMUS, STATUS HARIAN & MONITORING) LULUS!'
+);

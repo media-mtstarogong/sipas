@@ -1,6 +1,7 @@
 import { revalidatePath } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { verifyServerAdmin } from '@/lib/auth/session';
+import { normalizeScheduleSettings } from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import {
   validateScheduleImportRows,
@@ -74,6 +75,7 @@ export async function POST(request: Request) {
     mapping = {
       academic_year_name: String(raw.academic_year_name ?? ''),
       day_name: String(raw.day_name ?? ''),
+      jp_count: String(raw.jp_count ?? ''),
       period_number: String(raw.period_number ?? ''),
       start_time: String(raw.start_time ?? ''),
       end_time: String(raw.end_time ?? ''),
@@ -92,9 +94,8 @@ export async function POST(request: Request) {
 
   if (
     !mapping.day_name ||
-    !mapping.period_number ||
     !mapping.start_time ||
-    !mapping.end_time ||
+    (!mapping.jp_count && !mapping.end_time) ||
     !mapping.class_name ||
     !mapping.teacher_name ||
     (!mapping.subject_name && !mapping.subject_code)
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          'Kolom Hari, Jam Ke, Jam Mulai, Jam Selesai, Kelas, Mata Pelajaran, dan Nama Guru wajib dipetakan.',
+          'Kolom Hari, Jam Mulai, Jumlah JP (atau Jam Selesai), Kelas, Mata Pelajaran, dan Nama Guru wajib dipetakan.',
       },
       { status: 400 }
     );
@@ -139,6 +140,7 @@ export async function POST(request: Request) {
     { data: subjects },
     { data: staffRows },
     { data: existingSchedules },
+    { data: settingsRow },
   ] = await Promise.all([
     supabase
       .from('academic_years')
@@ -150,9 +152,22 @@ export async function POST(request: Request) {
     supabase
       .from('lesson_schedules')
       .select(
-        'id, academic_year_id, class_id, day_of_week, period_number, is_active'
+        'id, academic_year_id, class_id, teacher_id, day_of_week, period_number, jp_count, start_time, end_time, is_active'
       ),
+    supabase
+      .from('schedule_settings')
+      .select('id, jp_duration_minutes, school_start_time, breaks')
+      .maybeSingle(),
   ]);
+
+  const scheduleSettings = normalizeScheduleSettings(
+    (settingsRow as {
+      id?: string;
+      jp_duration_minutes?: number;
+      school_start_time?: string;
+      breaks?: unknown;
+    } | null) ?? null
+  );
 
   const subjectList = (subjects ?? []) as ScheduleLookupSubject[];
   const validation = validateScheduleImportRows({
@@ -167,6 +182,7 @@ export async function POST(request: Request) {
     existingSchedules: (existingSchedules ?? []) as ExistingScheduleLookup[],
     duplicateMode,
     autoCreateSubjects,
+    scheduleSettings,
   });
 
   // Buat mata pelajaran baru jika autoCreateSubjects = true
@@ -261,6 +277,7 @@ export async function POST(request: Request) {
         teacher_id: r.teacher_id,
         day_of_week: r.day_of_week,
         period_number: r.period_number,
+        jp_count: r.jp_count ?? 1,
         start_time: r.start_time,
         end_time: r.end_time,
         is_active: r.is_active,
@@ -271,6 +288,8 @@ export async function POST(request: Request) {
         .update({
           subject_id: resolvedSubjectId,
           teacher_id: r.teacher_id,
+          period_number: r.period_number ?? 1,
+          jp_count: r.jp_count ?? 1,
           start_time: r.start_time,
           end_time: r.end_time,
           is_active: r.is_active,

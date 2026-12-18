@@ -12,6 +12,10 @@ import { useMemo, useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { ROLE_LABELS } from '@/lib/auth/constants';
 import { downloadScheduleImportTemplate } from '@/lib/reports/schedule-excel';
+import {
+  DEFAULT_SCHEDULE_SETTINGS,
+  type ScheduleSettingsView,
+} from '@/lib/schedules/time-calculator';
 import { cn } from '@/lib/utils/cn';
 import {
   autoGuessScheduleColumnMapping,
@@ -37,6 +41,7 @@ interface ScheduleImportWizardProps {
   subjects: ScheduleLookupSubject[];
   teachers: Array<ScheduleLookupTeacher & { role: UserRole }>;
   existingSchedules: ExistingScheduleLookup[];
+  scheduleSettings?: ScheduleSettingsView;
 }
 
 export function ScheduleImportWizard({
@@ -45,6 +50,7 @@ export function ScheduleImportWizard({
   subjects,
   teachers,
   existingSchedules,
+  scheduleSettings = DEFAULT_SCHEDULE_SETTINGS,
 }: ScheduleImportWizardProps) {
   const router = useRouter();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -52,6 +58,7 @@ export function ScheduleImportWizard({
   const [mapping, setMapping] = useState<ScheduleImportColumnMapping>({
     academic_year_name: '',
     day_name: '',
+    jp_count: '',
     period_number: '',
     start_time: '',
     end_time: '',
@@ -126,6 +133,7 @@ export function ScheduleImportWizard({
       existingSchedules,
       duplicateMode,
       autoCreateSubjects,
+      scheduleSettings,
     });
   }, [
     parsed,
@@ -137,6 +145,7 @@ export function ScheduleImportWizard({
     existingSchedules,
     duplicateMode,
     autoCreateSubjects,
+    scheduleSettings,
   ]);
 
   async function handleSubmitImport() {
@@ -195,9 +204,9 @@ export function ScheduleImportWizard({
     required?: boolean;
   }> = [
     { key: 'day_name', label: 'Hari (Senin–Jumat)', required: true },
-    { key: 'period_number', label: 'Jam Ke (1–12)', required: true },
     { key: 'start_time', label: 'Jam Mulai (HH:MM)', required: true },
-    { key: 'end_time', label: 'Jam Selesai (HH:MM)', required: true },
+    { key: 'jp_count', label: 'Jumlah JP (1–12)', required: true },
+    { key: 'end_time', label: 'Jam Selesai (Opsional/Otomatis)' },
     { key: 'class_name', label: 'Kelas (7A–9B)', required: true },
     { key: 'subject_name', label: 'Nama Mata Pelajaran', required: true },
     { key: 'subject_code', label: 'Kode Mapel (Opsional)' },
@@ -221,10 +230,11 @@ export function ScheduleImportWizard({
             Impor Jadwal Pelajaran dari Excel
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Unggah jadwal mengajar per kelas dan hari. Satu guru dapat mengisi
-            banyak kelas sekaligus (7A–9B atau kolom Kelas diisi{' '}
-            <code className="rounded bg-slate-100 px-1">SEMUA</code>) dan
-            mengampu lebih dari satu mata pelajaran.
+            Unggah jadwal mengajar per kelas dan hari menggunakan{' '}
+            <strong>Jam Mulai</strong> dan <strong>Jumlah JP</strong> (saat ini
+            1 JP = {scheduleSettings.jp_duration_minutes} menit). Jam selesai
+            otomatis dihitung dan melewati waktu istirahat serta mencegah
+            bentrok guru atau kelas.
           </p>
         </div>
 
@@ -240,6 +250,7 @@ export function ScheduleImportWizard({
                 full_name: t.full_name,
                 role: ROLE_LABELS[t.role],
               })),
+              settings: scheduleSettings,
             })
           }
           className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
@@ -439,7 +450,7 @@ export function ScheduleImportWizard({
                           {r.rowNumber}
                         </td>
                         <td className="px-3 py-2">
-                          {r.day_label} • JP {r.period_number ?? '-'} (
+                          {r.day_label} • {r.jp_count ?? '-'} JP (
                           {r.start_time ?? '--'}–{r.end_time ?? '--'})
                         </td>
                         <td className="px-3 py-2 font-semibold">

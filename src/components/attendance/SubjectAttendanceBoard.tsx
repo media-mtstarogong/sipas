@@ -346,6 +346,8 @@ export function SubjectAttendanceBoard({
     return {
       ok: true,
       alreadyRecorded: data.alreadyRecorded,
+      studentName: data.student.full_name,
+      studentNis: data.student.nis,
       message: data.message ?? `${data.student.full_name} tercatat Hadir (H).`,
     };
   }

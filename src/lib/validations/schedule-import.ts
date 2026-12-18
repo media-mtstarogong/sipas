@@ -1,8 +1,19 @@
+import {
+  calculateScheduleTimeWindow,
+  computeStartingPeriodNumber,
+  DEFAULT_SCHEDULE_SETTINGS,
+  detectScheduleConflict,
+  timeToMinutes,
+  type ConflictScheduleComparable,
+  type ScheduleSettingsView,
+} from '@/lib/schedules/time-calculator';
+import { formatTimeShort } from '@/lib/utils/date';
 import { parseSchoolDayOfWeek } from '@/lib/validations/master';
 
 export interface ScheduleImportColumnMapping {
   academic_year_name: string;
   day_name: string;
+  jp_count: string;
   period_number: string;
   start_time: string;
   end_time: string;
@@ -41,9 +52,16 @@ export interface ExistingScheduleLookup {
   id: string;
   academic_year_id: string;
   class_id: string;
+  teacher_id: string;
   day_of_week: number;
   period_number: number;
+  jp_count?: number | null;
+  start_time: string;
+  end_time: string;
   is_active: boolean;
+  class_name?: string;
+  teacher_name?: string;
+  subject_name?: string;
 }
 
 export type ValidatedScheduleRowStatus = 'insert' | 'update' | 'skip' | 'error';
@@ -54,6 +72,7 @@ export interface ValidatedScheduleImportRow {
   academic_year_id: string | null;
   day_of_week: 1 | 2 | 3 | 4 | 5 | null;
   day_label: string;
+  jp_count: number | null;
   period_number: number | null;
   start_time: string | null;
   end_time: string | null;
@@ -126,7 +145,8 @@ export function autoGuessScheduleColumnMapping(
   return {
     academic_year_name: find([/^tahun/, /tahun.?pelajaran/, /academic/]),
     day_name: find([/^hari$/, /^day/]),
-    period_number: find([/jam.?ke/, /^jp$/, /period/]),
+    jp_count: find([/jumlah.?jp/, /^jp$/, /durasi.?jp/]),
+    period_number: find([/jam.?ke/, /period/]),
     start_time: find([/jam.?mulai/, /^mulai$/, /start/]),
     end_time: find([/jam.?selesai/, /^selesai$/, /^akhir$/, /end/]),
     class_name: find([/^kelas$/, /class/]),
@@ -159,6 +179,16 @@ function parseActiveFlag(raw: string): boolean {
   return true;
 }
 
+function parseJpCountInput(raw: string): number | null {
+  const clean = raw.trim();
+  if (!clean) return null;
+  const numMatch = clean.match(/\d+/);
+  if (!numMatch) return null;
+  const parsed = Number.parseInt(numMatch[0], 10);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 12) return null;
+  return parsed;
+}
+
 function buildSubjectCodeFallback(subjectName: string): string {
   const words = subjectName
     .toUpperCase()
@@ -175,7 +205,7 @@ function buildSubjectCodeFallback(subjectName: string): string {
 
 /**
  * Mengurai kolom Kelas: mendukung 1 kelas ("7A"), beberapa kelas dipisah koma/titik koma ("7A, 7B, 8A"),
- * atau kata kunci "SEMUA" / "SEMUA KELAS" / "ALL" untuk seluruh kelas terdaftar.
+ * atau kata kunci "SEMUA" / "SEMUA KELAS" / "ALL".
  */
 function expandClassTargets(
   rawClassInput: string,
@@ -221,6 +251,7 @@ export function validateScheduleImportRows(params: {
   existingSchedules: ExistingScheduleLookup[];
   duplicateMode: ScheduleImportDuplicateMode;
   autoCreateSubjects: boolean;
+  scheduleSettings?: ScheduleSettingsView;
 }): ScheduleImportValidationResult {
   const {
     rows,
@@ -232,6 +263,7 @@ export function validateScheduleImportRows(params: {
     existingSchedules,
     duplicateMode,
     autoCreateSubjects,
+    scheduleSettings = DEFAULT_SCHEDULE_SETTINGS,
   } = params;
 
   const activeDefaultYear =
@@ -240,6 +272,8 @@ export function validateScheduleImportRows(params: {
   const yearMap = new Map(
     academicYears.map((y) => [y.year_name.trim().toLowerCase(), y])
   );
+  const classNameMap = new Map(classes.map((c) => [c.id, c.class_name]));
+  const teacherNameMap = new Map(teachers.map((t) => [t.id, t.full_name]));
   const subjectByCode = new Map(
     subjects.map((s) => [s.subject_code.trim().toUpperCase(), s])
   );
@@ -255,13 +289,33 @@ export function validateScheduleImportRows(params: {
     teachersByLowerName.set(key, list);
   }
 
-  const existingBySlot = new Map<string, ExistingScheduleLookup>();
+  // Slot aktif pada DB dicocokkan berdasarkan (Tahun + Kelas + Hari + Jam Mulai)
+  const existingByTimeSlot = new Map<string, ExistingScheduleLookup>();
+  const effectiveSchedules: ConflictScheduleComparable[] = [];
+  const jpCountByScheduleId = new Map<string, number>();
+
   for (const sch of existingSchedules) {
-    if (!sch.is_active) continue;
-    existingBySlot.set(
-      `${sch.academic_year_id}|${sch.class_id}|${sch.day_of_week}|${sch.period_number}`,
-      sch
-    );
+    jpCountByScheduleId.set(sch.id, sch.jp_count ?? 1);
+    effectiveSchedules.push({
+      id: sch.id,
+      academic_year_id: sch.academic_year_id,
+      class_id: sch.class_id,
+      teacher_id: sch.teacher_id,
+      day_of_week: sch.day_of_week,
+      start_time: formatTimeShort(sch.start_time),
+      end_time: formatTimeShort(sch.end_time),
+      is_active: sch.is_active,
+      class_name: sch.class_name ?? classNameMap.get(sch.class_id),
+      teacher_name: sch.teacher_name ?? teacherNameMap.get(sch.teacher_id),
+      subject_name: sch.subject_name,
+    });
+
+    if (sch.is_active) {
+      existingByTimeSlot.set(
+        `${sch.academic_year_id}|${sch.class_id}|${sch.day_of_week}|${formatTimeShort(sch.start_time)}`,
+        sch
+      );
+    }
   }
 
   const seenSlots = new Set<string>();
@@ -276,6 +330,9 @@ export function validateScheduleImportRows(params: {
       : '';
     const rawDay = mapping.day_name
       ? String(rawRow[mapping.day_name] ?? '').trim()
+      : '';
+    const rawJpCount = mapping.jp_count
+      ? String(rawRow[mapping.jp_count] ?? '').trim()
       : '';
     const rawPeriod = mapping.period_number
       ? String(rawRow[mapping.period_number] ?? '').trim()
@@ -320,23 +377,51 @@ export function validateScheduleImportRows(params: {
       baseErrors.push(`Hari "${rawDay}" tidak valid (gunakan Senin–Jumat).`);
     }
 
-    const periodNum = Number.parseInt(rawPeriod, 10);
-    if (!Number.isInteger(periodNum) || periodNum < 1 || periodNum > 12) {
-      baseErrors.push(
-        `Jam ke "${rawPeriod}" tidak valid (harus angka 1–12).`
-      );
-    }
-
     const startTime = normalizeExcelTimeValue(rawStart);
-    const endTime = normalizeExcelTimeValue(rawEnd);
     if (!startTime) {
       baseErrors.push(`Jam mulai "${rawStart}" tidak valid (contoh 07:00).`);
     }
-    if (!endTime) {
-      baseErrors.push(`Jam selesai "${rawEnd}" tidak valid (contoh 07:40).`);
+
+    let jpCount = parseJpCountInput(rawJpCount);
+    const explicitEndTime = normalizeExcelTimeValue(rawEnd);
+    let endTime = explicitEndTime;
+
+    if (rawJpCount && jpCount === null) {
+      baseErrors.push(`Jumlah JP "${rawJpCount}" tidak valid (harus 1–12).`);
     }
-    if (startTime && endTime && endTime <= startTime) {
-      baseErrors.push('Jam selesai harus lebih besar daripada jam mulai.');
+
+    if (rawEnd && !explicitEndTime) {
+      baseErrors.push(`Jam selesai "${rawEnd}" tidak valid (contoh 08:10).`);
+    }
+
+    // Jika Jumlah JP tersedia + Jam Mulai valid, hitung Jam Selesai otomatis sesuai durasi & istirahat
+    if (startTime && jpCount !== null) {
+      const calc = calculateScheduleTimeWindow({
+        startTime,
+        jpCount,
+        jpDurationMinutes: scheduleSettings.jp_duration_minutes,
+        breaks: scheduleSettings.breaks,
+      });
+      if (!calc.ok) {
+        baseErrors.push(calc.message);
+      } else {
+        endTime = calc.endTime;
+      }
+    } else if (startTime && explicitEndTime) {
+      const sMin = timeToMinutes(startTime);
+      const eMin = timeToMinutes(explicitEndTime);
+      if (sMin !== null && eMin !== null) {
+        if (eMin <= sMin) {
+          baseErrors.push('Jam selesai harus lebih besar daripada jam mulai.');
+        } else if (jpCount === null) {
+          const inferred = Math.round(
+            (eMin - sMin) / Math.max(scheduleSettings.jp_duration_minutes, 1)
+          );
+          jpCount = Math.min(12, Math.max(1, inferred || 1));
+        }
+      }
+    } else if (!jpCount && !explicitEndTime) {
+      baseErrors.push('Jumlah JP wajib diisi (1–12) atau isi Jam Selesai.');
     }
 
     let matchedSubject: ScheduleLookupSubject | null = null;
@@ -381,6 +466,7 @@ export function validateScheduleImportRows(params: {
       }
     }
 
+    const rowIsActive = parseActiveFlag(rawStatus);
     const expandedClasses = expandClassTargets(rawClass, classes);
 
     for (const target of expandedClasses) {
@@ -390,20 +476,69 @@ export function validateScheduleImportRows(params: {
       }
 
       const slotKey =
-        matchedYear && target.matched && dayNum && Number.isInteger(periodNum)
-          ? `${matchedYear.id}|${target.matched.id}|${dayNum}|${periodNum}`
+        matchedYear && target.matched && dayNum && startTime
+          ? `${matchedYear.id}|${target.matched.id}|${dayNum}|${startTime}`
           : null;
 
-      if (slotKey) {
-        if (seenSlots.has(slotKey)) {
-          errors.push(
-            `Slot (${target.matched?.class_name}, ${DAY_NUM_LABEL[dayNum!]}, JP ${periodNum}) ganda dalam file Excel.`
-          );
+      if (slotKey && seenSlots.has(slotKey)) {
+        errors.push(
+          `Jadwal (${target.matched?.class_name}, ${DAY_NUM_LABEL[dayNum!]}, ${startTime}) duplikat di dalam file Excel.`
+        );
+      }
+      if (slotKey) seenSlots.add(slotKey);
+
+      const existing = slotKey ? existingByTimeSlot.get(slotKey) ?? null : null;
+
+      const shouldSkip = Boolean(existing && duplicateMode === 'skip');
+      if (
+        errors.length === 0 &&
+        !shouldSkip &&
+        rowIsActive &&
+        matchedYear &&
+        target.matched &&
+        matchedTeacher &&
+        dayNum &&
+        startTime &&
+        endTime
+      ) {
+        const conflict = detectScheduleConflict({
+          academicYearId: matchedYear.id,
+          classId: target.matched.id,
+          teacherId: matchedTeacher.id,
+          dayOfWeek: dayNum,
+          startTime,
+          endTime,
+          existingSchedules: effectiveSchedules,
+          ignoreScheduleId: existing?.id,
+        });
+        if (conflict) {
+          errors.push(conflict);
         }
-        seenSlots.add(slotKey);
       }
 
-      const existing = slotKey ? existingBySlot.get(slotKey) ?? null : null;
+      let computedPeriod: number | null = parseJpCountInput(rawPeriod);
+      if (matchedYear && target.matched && dayNum && startTime) {
+        const classDayRows = effectiveSchedules
+          .filter(
+            (s) =>
+              s.academic_year_id === matchedYear.id &&
+              s.class_id === target.matched!.id &&
+              s.day_of_week === dayNum &&
+              s.is_active
+          )
+          .map((s) => ({
+            id: s.id,
+            start_time: s.start_time,
+            jp_count: (s.id ? jpCountByScheduleId.get(s.id) : undefined) ?? 1,
+            is_active: s.is_active,
+          }));
+
+        computedPeriod = computeStartingPeriodNumber({
+          startTime,
+          existingClassDaySchedules: classDayRows,
+          ignoreScheduleId: existing?.id,
+        });
+      }
 
       let status: ValidatedScheduleRowStatus = 'insert';
       if (errors.length > 0) {
@@ -412,13 +547,47 @@ export function validateScheduleImportRows(params: {
         status = duplicateMode === 'skip' ? 'skip' : 'update';
       }
 
+      if (
+        (status === 'insert' || status === 'update') &&
+        rowIsActive &&
+        matchedYear &&
+        target.matched &&
+        matchedTeacher &&
+        dayNum &&
+        startTime &&
+        endTime
+      ) {
+        const tempId = existing?.id ?? `excel-row-${rowNumber}-${target.matched.id}`;
+        jpCountByScheduleId.set(tempId, jpCount ?? 1);
+        const existingIdx = effectiveSchedules.findIndex((s) => s.id === tempId);
+        const newComparable: ConflictScheduleComparable = {
+          id: tempId,
+          academic_year_id: matchedYear.id,
+          class_id: target.matched.id,
+          teacher_id: matchedTeacher.id,
+          day_of_week: dayNum,
+          start_time: startTime,
+          end_time: endTime,
+          is_active: true,
+          class_name: target.matched.class_name,
+          teacher_name: matchedTeacher.full_name,
+          subject_name: effectiveSubjectName,
+        };
+        if (existingIdx >= 0) {
+          effectiveSchedules[existingIdx] = newComparable;
+        } else {
+          effectiveSchedules.push(newComparable);
+        }
+      }
+
       validated.push({
         rowNumber,
         academic_year_name: matchedYear?.year_name ?? rawYear,
         academic_year_id: matchedYear?.id ?? null,
         day_of_week: dayNum,
         day_label: dayNum ? DAY_NUM_LABEL[dayNum] : rawDay,
-        period_number: Number.isInteger(periodNum) ? periodNum : null,
+        jp_count: jpCount,
+        period_number: computedPeriod,
         start_time: startTime,
         end_time: endTime,
         class_name: target.matched?.class_name ?? target.token,
@@ -429,7 +598,7 @@ export function validateScheduleImportRows(params: {
         will_create_subject: willCreateSubject,
         teacher_name: matchedTeacher?.full_name ?? rawTeacher,
         teacher_id: matchedTeacher?.id ?? null,
-        is_active: parseActiveFlag(rawStatus),
+        is_active: rowIsActive,
         existing_schedule_id: existing?.id ?? null,
         status,
         errors,

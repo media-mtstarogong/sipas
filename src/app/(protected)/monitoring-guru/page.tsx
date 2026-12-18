@@ -7,6 +7,7 @@ import {
 } from '@/components/monitoring/TeacherMonitoringBoard';
 import { TEACHER_MONITORING_STATUS_META } from '@/lib/auth/constants';
 import { requireServerCapability } from '@/lib/auth/session';
+import { timeToMinutes } from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import {
   formatTimeShort,
@@ -96,6 +97,7 @@ async function MonitoringContent({ searchParams }: MonitoringPageProps) {
           .eq('academic_year_id', coveringYear.id)
           .eq('day_of_week', selectedDayOfWeek)
           .eq('is_active', true)
+          .order('start_time', { ascending: true })
           .order('period_number', { ascending: true })
       : Promise.resolve({ data: [] }),
     supabase
@@ -159,6 +161,9 @@ async function MonitoringContent({ searchParams }: MonitoringPageProps) {
       };
     })
     .sort((a, b) => {
+      const startDiff =
+        (timeToMinutes(a.startTime) ?? 0) - (timeToMinutes(b.startTime) ?? 0);
+      if (startDiff !== 0) return startDiff;
       if (a.periodNumber !== b.periodNumber) return a.periodNumber - b.periodNumber;
       return a.className.localeCompare(b.className);
     });

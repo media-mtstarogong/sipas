@@ -86,10 +86,29 @@ export interface LessonSchedule {
   teacher_id: string;
   day_of_week: 1 | 2 | 3 | 4 | 5;
   period_number: number;
+  jp_count: number;
   start_time: string;
   end_time: string;
   is_active: boolean;
   created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleBreakConfig {
+  id: string;
+  label: string;
+  type: 'istirahat' | 'salat';
+  start_time: string;
+  end_time: string;
+  is_active: boolean;
+}
+
+export interface ScheduleSettings {
+  id: string;
+  jp_duration_minutes: number;
+  school_start_time: string;
+  breaks: ScheduleBreakConfig[];
+  updated_by: string | null;
   updated_at: string;
 }
 

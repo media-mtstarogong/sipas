@@ -215,6 +215,74 @@ import * as XLSX from 'xlsx';
   assert.deepEqual(expand('9B'), ['9B']);
 }
 
+// 6. Uji Perhitungan Otomatis Jam Selesai (Durasi JP + Melewati Istirahat) & Validasi Bentrok
+{
+  const toMin = (hhmm) => {
+    const [h, m] = hhmm.split(':').map(Number);
+    return h * 60 + m;
+  };
+  const toHHMM = (min) =>
+    `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+  const calcEnd = (startHHMM, jpCount, jpDuration, breaks) => {
+    let cursor = toMin(startHHMM);
+    let remaining = jpCount * jpDuration;
+    const sortedBreaks = breaks
+      .map((b) => ({ label: b.label, start: toMin(b.start), end: toMin(b.end) }))
+      .sort((a, b) => a.start - b.start);
+    const crossed = [];
+
+    while (remaining > 0) {
+      const inside = sortedBreaks.find((b) => cursor >= b.start && cursor < b.end);
+      if (inside) {
+        if (!crossed.includes(inside.label)) crossed.push(inside.label);
+        cursor = inside.end;
+        continue;
+      }
+      const nextBreak = sortedBreaks.find((b) => b.start > cursor);
+      const untilBreak = nextBreak ? nextBreak.start - cursor : remaining;
+      const chunk = Math.min(remaining, untilBreak);
+      cursor += chunk;
+      remaining -= chunk;
+      if (remaining > 0 && nextBreak && cursor === nextBreak.start) {
+        if (!crossed.includes(nextBreak.label)) crossed.push(nextBreak.label);
+        cursor = nextBreak.end;
+      }
+    }
+    return { endTime: toHHMM(cursor), crossed };
+  };
+
+  const defaultBreaks = [
+    { label: 'Istirahat Pertama', start: '09:20', end: '09:40' },
+    { label: 'Istirahat Salat Dzuhur', start: '12:00', end: '12:30' },
+  ];
+
+  // Contoh dari spesifikasi: 1 JP = 35 menit, IPS = 2 JP, mulai 07:00 -> selesai 08:10
+  const exPrompt = calcEnd('07:00', 2, 35, defaultBreaks);
+  assert.equal(exPrompt.endTime, '08:10');
+  assert.deepEqual(exPrompt.crossed, []);
+
+  // Melewati istirahat pertama (09:20–09:40): 08:45 + 2 JP (70 menit) -> 08:45–09:20 (35m) + skip 20m + 09:40–10:15 (35m)
+  const crossBreak1 = calcEnd('08:45', 2, 35, defaultBreaks);
+  assert.equal(crossBreak1.endTime, '10:15');
+  assert.deepEqual(crossBreak1.crossed, ['Istirahat Pertama']);
+
+  // Dimulai di tengah waktu istirahat (09:30) -> lompat ke 09:40 + 35m = 10:15
+  const startInBreak = calcEnd('09:30', 1, 35, defaultBreaks);
+  assert.equal(startInBreak.endTime, '10:15');
+  assert.deepEqual(startInBreak.crossed, ['Istirahat Pertama']);
+
+  // Melewati istirahat salat dzuhur (12:00–12:30): 11:25 + 2 JP -> 13:05
+  const crossDzuhur = calcEnd('11:25', 2, 35, defaultBreaks);
+  assert.equal(crossDzuhur.endTime, '13:05');
+  assert.deepEqual(crossDzuhur.crossed, ['Istirahat Salat Dzuhur']);
+
+  // Anti-bentrok kelas & guru
+  const isOverlapping = (s1, e1, s2, e2) => toMin(s1) < toMin(e2) && toMin(e1) > toMin(s2);
+  assert.equal(isOverlapping('07:00', '08:10', '07:35', '08:45'), true);
+  assert.equal(isOverlapping('07:00', '08:10', '08:10', '09:20'), false);
+}
+
 console.log(
-  'SEMUA UJI LOGIKA INTI SIPAS FASE 2 (QR, EXCEL, RUMUS, STATUS HARIAN & MONITORING) LULUS!'
+  'SEMUA UJI LOGIKA INTI SIPAS (QR, EXCEL, RUMUS, STATUS HARIAN, MONITORING & JADWAL JP) LULUS!'
 );

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { ScheduleImportWizard } from '@/components/schedules/ScheduleImportWizard';
 import { requireServerRole } from '@/lib/auth/session';
+import { normalizeScheduleSettings } from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import type { UserRole } from '@/types/database';
 
@@ -19,6 +20,7 @@ async function ScheduleImportContent() {
     { data: subjects },
     { data: staffRows },
     { data: existingSchedules },
+    { data: settingsRow },
   ] = await Promise.all([
     supabase
       .from('academic_years')
@@ -37,9 +39,22 @@ async function ScheduleImportContent() {
     supabase
       .from('lesson_schedules')
       .select(
-        'id, academic_year_id, class_id, day_of_week, period_number, is_active'
+        'id, academic_year_id, class_id, teacher_id, day_of_week, period_number, jp_count, start_time, end_time, is_active'
       ),
+    supabase
+      .from('schedule_settings')
+      .select('id, jp_duration_minutes, school_start_time, breaks')
+      .maybeSingle(),
   ]);
+
+  const scheduleSettings = normalizeScheduleSettings(
+    (settingsRow as {
+      id?: string;
+      jp_duration_minutes?: number;
+      school_start_time?: string;
+      breaks?: unknown;
+    } | null) ?? null
+  );
 
   return (
     <ScheduleImportWizard
@@ -54,6 +69,7 @@ async function ScheduleImportContent() {
         }>
       }
       existingSchedules={existingSchedules ?? []}
+      scheduleSettings={scheduleSettings}
     />
   );
 }

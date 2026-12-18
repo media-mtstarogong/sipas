@@ -8,6 +8,7 @@ import {
   type SubjectSessionLogItem,
 } from '@/components/attendance/SubjectAttendanceBoard';
 import { requireStaffServerAuth } from '@/lib/auth/session';
+import { timeToMinutes } from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import {
   formatTimeShort,
@@ -102,6 +103,7 @@ async function SubjectAttendanceContent({ searchParams }: AttendancePageProps) {
             .eq('academic_year_id', coveringYear.id)
             .eq('day_of_week', selectedDayOfWeek)
             .eq('is_active', true)
+            .order('start_time', { ascending: true })
             .order('period_number', { ascending: true }),
           supabase.rpc('list_active_staff_names'),
           supabase
@@ -171,6 +173,9 @@ async function SubjectAttendanceContent({ searchParams }: AttendancePageProps) {
     })
     .sort((a, b) => {
       if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+      const startDiff =
+        (timeToMinutes(a.startTime) ?? 0) - (timeToMinutes(b.startTime) ?? 0);
+      if (startDiff !== 0) return startDiff;
       if (a.periodNumber !== b.periodNumber) return a.periodNumber - b.periodNumber;
       return a.className.localeCompare(b.className);
     });

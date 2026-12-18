@@ -1,15 +1,19 @@
 'use client';
 
 import {
+  AlertTriangle,
   BookOpen,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
+  Coffee,
   Download,
   FileSpreadsheet,
   Pencil,
   Plus,
   Search,
+  Settings2,
   ShieldCheck,
   Trash2,
   Upload,
@@ -17,10 +21,10 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useMemo, useState, type FormEvent } from 'react';
 import {
-  batchCreateLessonSchedulesAction,
   deleteLessonScheduleAction,
+  saveScheduleSettingsAction,
   syncTeacherPiketDaysAction,
   toggleScheduleActiveAction,
   upsertLessonScheduleAction,
@@ -39,9 +43,17 @@ import {
   downloadScheduleImportTemplate,
   exportSchedulesToExcel,
 } from '@/lib/reports/schedule-excel';
+import {
+  calculateScheduleTimeWindow,
+  detectScheduleConflict,
+  formatDurationMinutes,
+  suggestNextStartTime,
+  timeToMinutes,
+  type ScheduleSettingsView,
+} from '@/lib/schedules/time-calculator';
 import { cn } from '@/lib/utils/cn';
 import { formatTimeShort } from '@/lib/utils/date';
-import type { UserRole } from '@/types/database';
+import type { ScheduleBreakConfig, UserRole } from '@/types/database';
 
 export interface ScheduleAcademicYearOption {
   id: string;
@@ -82,6 +94,7 @@ export interface ScheduleRowItem {
   teacher_name: string;
   day_of_week: 1 | 2 | 3 | 4 | 5;
   period_number: number;
+  jp_count: number;
   start_time: string;
   end_time: string;
   is_active: boolean;
@@ -100,6 +113,7 @@ interface ScheduleManagementProps {
   subjects: ScheduleSubjectOption[];
   staffList: ScheduleStaffOption[];
   schedules: ScheduleRowItem[];
+  initialSettings: ScheduleSettingsView;
 }
 
 export function ScheduleManagement({
@@ -115,21 +129,24 @@ export function ScheduleManagement({
   subjects,
   staffList,
   schedules,
+  initialSettings,
 }: ScheduleManagementProps) {
   const router = useRouter();
   const defaultYearId =
     academicYears.find((y) => y.is_active)?.id ?? academicYears[0]?.id ?? '';
 
-  const [activeTab, setActiveTab] = useState<'jadwal' | 'guru' | 'mapel' | 'piket'>(
-    'jadwal'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'jadwal' | 'pengaturan' | 'guru' | 'mapel' | 'piket'
+  >('jadwal');
   const [selectedYearId, setSelectedYearId] = useState<string>(defaultYearId);
   const [selectedDay, setSelectedDay] = useState<string>(
     todayDayOfWeek >= 1 && todayDayOfWeek <= 5
       ? String(todayDayOfWeek)
-      : 'ALL'
+      : '1'
   );
-  const [selectedClassId, setSelectedClassId] = useState<string>('ALL');
+  const [selectedClassId, setSelectedClassId] = useState<string>(
+    classes[0]?.id ?? 'ALL'
+  );
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('ALL');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('ALL');
   const [onlyMySchedules, setOnlyMySchedules] = useState<boolean>(false);
@@ -142,27 +159,38 @@ export function ScheduleManagement({
   } | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  // Modal Jadwal
+  // State Pengaturan Durasi & Istirahat
+  const [jpDuration, setJpDuration] = useState<number>(
+    initialSettings.jp_duration_minutes
+  );
+  const [schoolStartTime, setSchoolStartTime] = useState<string>(
+    initialSettings.school_start_time
+  );
+  const [breaksList, setBreaksList] = useState<ScheduleBreakConfig[]>(
+    initialSettings.breaks
+  );
+  const [recalcOnSave, setRecalcOnSave] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Modal Jadwal (Sederhana: Hari, Kelas, Mapel, Guru, Jam Mulai, Jumlah JP)
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<ScheduleRowItem | null>(
     null
   );
   const [formYearId, setFormYearId] = useState(defaultYearId);
   const [formClassId, setFormClassId] = useState(classes[0]?.id ?? '');
-  const [formClassIds, setFormClassIds] = useState<string[]>(
-    classes[0]?.id ? [classes[0].id] : []
-  );
-  const [keepAddingNext, setKeepAddingNext] = useState(false);
   const [formSubjectId, setFormSubjectId] = useState(subjects[0]?.id ?? '');
   const [formTeacherId, setFormTeacherId] = useState(staffList[0]?.id ?? '');
   const [formDay, setFormDay] = useState<number>(1);
-  const [formPeriod, setFormPeriod] = useState<number>(1);
-  const [formStartTime, setFormStartTime] = useState('07:00');
-  const [formEndTime, setFormEndTime] = useState('07:40');
+  const [formJpCount, setFormJpCount] = useState<number>(2);
+  const [formStartTime, setFormStartTime] = useState(
+    initialSettings.school_start_time
+  );
   const [formActive, setFormActive] = useState(true);
+  const [keepAddingNext, setKeepAddingNext] = useState(true);
   const [savingSchedule, setSavingSchedule] = useState(false);
 
-  // Delete / Toggle confirmation
+  // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<ScheduleRowItem | null>(
     null
   );
@@ -183,28 +211,48 @@ export function ScheduleManagement({
   const [piketDaysDraft, setPiketDaysDraft] = useState<number[]>([]);
   const [savingPiket, setSavingPiket] = useState(false);
 
+  const liveSettings: ScheduleSettingsView = useMemo(
+    () => ({
+      jp_duration_minutes: jpDuration,
+      school_start_time: schoolStartTime,
+      breaks: breaksList,
+    }),
+    [jpDuration, schoolStartTime, breaksList]
+  );
+
   const filteredSchedules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return schedules.filter((s) => {
-      if (selectedYearId && s.academic_year_id !== selectedYearId) return false;
-      if (!showInactive && !s.is_active) return false;
-      if (selectedDay !== 'ALL' && String(s.day_of_week) !== selectedDay)
-        return false;
-      if (selectedClassId !== 'ALL' && s.class_id !== selectedClassId)
-        return false;
-      if (selectedSubjectId !== 'ALL' && s.subject_id !== selectedSubjectId)
-        return false;
-      if (selectedTeacherId !== 'ALL' && s.teacher_id !== selectedTeacherId)
-        return false;
-      if (onlyMySchedules && s.teacher_id !== currentUserId) return false;
-      if (!q) return true;
-      return (
-        s.subject_name.toLowerCase().includes(q) ||
-        s.subject_code.toLowerCase().includes(q) ||
-        s.teacher_name.toLowerCase().includes(q) ||
-        s.class_name.toLowerCase().includes(q)
-      );
-    });
+    return schedules
+      .filter((s) => {
+        if (selectedYearId && s.academic_year_id !== selectedYearId) return false;
+        if (!showInactive && !s.is_active) return false;
+        if (selectedDay !== 'ALL' && String(s.day_of_week) !== selectedDay)
+          return false;
+        if (selectedClassId !== 'ALL' && s.class_id !== selectedClassId)
+          return false;
+        if (selectedSubjectId !== 'ALL' && s.subject_id !== selectedSubjectId)
+          return false;
+        if (selectedTeacherId !== 'ALL' && s.teacher_id !== selectedTeacherId)
+          return false;
+        if (onlyMySchedules && s.teacher_id !== currentUserId) return false;
+        if (!q) return true;
+        return (
+          s.subject_name.toLowerCase().includes(q) ||
+          s.subject_code.toLowerCase().includes(q) ||
+          s.teacher_name.toLowerCase().includes(q) ||
+          s.class_name.toLowerCase().includes(q)
+        );
+      })
+      .slice()
+      .sort((a, b) => {
+        if (a.day_of_week !== b.day_of_week) {
+          return a.day_of_week - b.day_of_week;
+        }
+        const sa = timeToMinutes(a.start_time) ?? 0;
+        const sb = timeToMinutes(b.start_time) ?? 0;
+        if (sa !== sb) return sa - sb;
+        return a.class_name.localeCompare(b.class_name);
+      });
   }, [
     schedules,
     selectedYearId,
@@ -218,9 +266,116 @@ export function ScheduleManagement({
     searchQuery,
   ]);
 
+  // Ringkasan Total JP, Total Waktu Efektif, dan Perkiraan Jam Selesai untuk jadwal yang ditampilkan
+  const scheduleSummary = useMemo(() => {
+    const activeRows = filteredSchedules.filter((r) => r.is_active);
+    if (activeRows.length === 0) return null;
+
+    const totalJp = activeRows.reduce(
+      (acc, r) => acc + Math.max(1, r.jp_count),
+      0
+    );
+    const totalLearningMinutes = totalJp * initialSettings.jp_duration_minutes;
+
+    let minStart = Number.POSITIVE_INFINITY;
+    let maxEnd = 0;
+    for (const r of activeRows) {
+      const sMin = timeToMinutes(r.start_time);
+      const eMin = timeToMinutes(r.end_time);
+      if (sMin !== null && sMin < minStart) minStart = sMin;
+      if (eMin !== null && eMin > maxEnd) maxEnd = eMin;
+    }
+
+    const activeBreaksInsideSpan =
+      selectedDay !== 'ALL' && selectedClassId !== 'ALL'
+        ? initialSettings.breaks.filter((b) => {
+            if (!b.is_active) return false;
+            const bs = timeToMinutes(b.start_time);
+            const be = timeToMinutes(b.end_time);
+            if (bs === null || be === null) return false;
+            return bs >= minStart && be <= maxEnd;
+          })
+        : [];
+
+    const totalBreakMinutes = activeBreaksInsideSpan.reduce((acc, b) => {
+      const bs = timeToMinutes(b.start_time) ?? 0;
+      const be = timeToMinutes(b.end_time) ?? 0;
+      return acc + Math.max(0, be - bs);
+    }, 0);
+
+    return {
+      subjectCount: activeRows.length,
+      totalJp,
+      totalLearningMinutes,
+      totalBreakMinutes,
+      firstStart: activeRows[0] ? formatTimeShort(activeRows[0].start_time) : '-',
+      estimatedFinish:
+        maxEnd > 0
+          ? `${String(Math.floor(maxEnd / 60)).padStart(2, '0')}:${String(
+              maxEnd % 60
+            ).padStart(2, '0')}`
+          : '-',
+      activeBreaksInsideSpan,
+    };
+  }, [
+    filteredSchedules,
+    initialSettings,
+    selectedDay,
+    selectedClassId,
+  ]);
+
+  // Pratinjau otomatis + cek bentrok real-time di Modal Tambah/Edit Jadwal
+  const formCalculation = useMemo(() => {
+    return calculateScheduleTimeWindow({
+      startTime: formStartTime,
+      jpCount: formJpCount,
+      jpDurationMinutes: initialSettings.jp_duration_minutes,
+      breaks: initialSettings.breaks,
+    });
+  }, [formStartTime, formJpCount, initialSettings]);
+
+  const formConflictMessage = useMemo(() => {
+    if (!scheduleModalOpen || !formActive || !formCalculation.ok) return null;
+    if (!formYearId || !formClassId || !formTeacherId) return null;
+
+    return detectScheduleConflict({
+      academicYearId: formYearId,
+      classId: formClassId,
+      teacherId: formTeacherId,
+      dayOfWeek: formDay,
+      startTime: formCalculation.effectiveStartTime,
+      endTime: formCalculation.endTime,
+      existingSchedules: schedules.map((s) => ({
+        id: s.id,
+        academic_year_id: s.academic_year_id,
+        class_id: s.class_id,
+        class_name: s.class_name,
+        subject_name: s.subject_name,
+        teacher_id: s.teacher_id,
+        teacher_name: s.teacher_name,
+        day_of_week: s.day_of_week,
+        start_time: s.start_time,
+        end_time: s.end_time,
+        is_active: s.is_active,
+      })),
+      ignoreScheduleId: editingSchedule?.id,
+    });
+  }, [
+    scheduleModalOpen,
+    formActive,
+    formCalculation,
+    formYearId,
+    formClassId,
+    formTeacherId,
+    formDay,
+    schedules,
+    editingSchedule?.id,
+  ]);
+
   const teacherLoadSummaries = useMemo(() => {
     const activeYearSchedules = schedules.filter(
-      (s) => s.is_active && (!selectedYearId || s.academic_year_id === selectedYearId)
+      (s) =>
+        s.is_active && (!selectedYearId || s.academic_year_id === selectedYearId)
     );
     return staffList
       .map((st) => {
@@ -231,6 +386,10 @@ export function ScheduleManagement({
         const classList = Array.from(new Set(own.map((o) => o.class_name))).sort(
           (a, b) => a.localeCompare(b)
         );
+        const totalJp = own.reduce(
+          (acc, o) => acc + Math.max(1, Number(o.jp_count || 1)),
+          0
+        );
         return {
           teacherId: st.id,
           teacherName: st.full_name,
@@ -239,7 +398,7 @@ export function ScheduleManagement({
           classes: classList,
           teachesAllClasses:
             classes.length > 0 && classList.length >= classes.length,
-          totalJp: own.length,
+          totalJp,
         };
       })
       .filter((t) => t.totalJp > 0);
@@ -257,13 +416,29 @@ export function ScheduleManagement({
     return nowTimeHHMM >= st && nowTimeHHMM <= en;
   }
 
+  function suggestStartFor(yearId: string, classId: string, day: number) {
+    const classDayRows = schedules.filter(
+      (s) =>
+        s.academic_year_id === yearId &&
+        s.class_id === classId &&
+        s.day_of_week === day
+    );
+    return suggestNextStartTime({
+      existingClassDaySchedules: classDayRows,
+      settings: initialSettings,
+    });
+  }
+
   function openAddSchedule() {
-    setEditingSchedule(null);
-    setFormYearId(selectedYearId || defaultYearId);
-    const defaultCls =
+    const yearId = selectedYearId || defaultYearId;
+    const clsId =
       selectedClassId !== 'ALL' ? selectedClassId : classes[0]?.id ?? '';
-    setFormClassId(defaultCls);
-    setFormClassIds(defaultCls ? [defaultCls] : []);
+    const dayNum = selectedDay !== 'ALL' ? Number(selectedDay) : 1;
+
+    setEditingSchedule(null);
+    setFormYearId(yearId);
+    setFormClassId(clsId);
+    setFormDay(dayNum);
     setFormSubjectId(
       selectedSubjectId !== 'ALL'
         ? selectedSubjectId
@@ -272,10 +447,8 @@ export function ScheduleManagement({
     setFormTeacherId(
       selectedTeacherId !== 'ALL' ? selectedTeacherId : staffList[0]?.id ?? ''
     );
-    setFormDay(selectedDay !== 'ALL' ? Number(selectedDay) : 1);
-    setFormPeriod(1);
-    setFormStartTime('07:00');
-    setFormEndTime('07:40');
+    setFormJpCount(2);
+    setFormStartTime(suggestStartFor(yearId, clsId, dayNum));
     setFormActive(true);
     setScheduleModalOpen(true);
   }
@@ -284,55 +457,99 @@ export function ScheduleManagement({
     setEditingSchedule(row);
     setFormYearId(row.academic_year_id);
     setFormClassId(row.class_id);
-    setFormClassIds([row.class_id]);
     setFormSubjectId(row.subject_id);
     setFormTeacherId(row.teacher_id);
     setFormDay(row.day_of_week);
-    setFormPeriod(row.period_number);
+    setFormJpCount(Math.max(1, row.jp_count));
     setFormStartTime(formatTimeShort(row.start_time));
-    setFormEndTime(formatTimeShort(row.end_time));
     setFormActive(row.is_active);
     setScheduleModalOpen(true);
   }
 
   async function handleSaveSchedule(e: FormEvent) {
     e.preventDefault();
+    if (formConflictMessage) return;
     setSavingSchedule(true);
     setFeedback(null);
-    const res = editingSchedule
-      ? await upsertLessonScheduleAction({
-          id: editingSchedule.id,
-          academic_year_id: formYearId,
-          class_id: formClassId,
-          subject_id: formSubjectId,
-          teacher_id: formTeacherId,
-          day_of_week: formDay,
-          period_number: formPeriod,
-          start_time: formStartTime,
-          end_time: formEndTime,
-          is_active: formActive,
-        })
-      : await batchCreateLessonSchedulesAction({
-          academic_year_id: formYearId,
-          class_ids: formClassIds,
-          subject_id: formSubjectId,
-          teacher_id: formTeacherId,
-          day_of_week: formDay,
-          period_number: formPeriod,
-          start_time: formStartTime,
-          end_time: formEndTime,
-          is_active: formActive,
-        });
+
+    const res = await upsertLessonScheduleAction({
+      id: editingSchedule?.id,
+      academic_year_id: formYearId,
+      class_id: formClassId,
+      subject_id: formSubjectId,
+      teacher_id: formTeacherId,
+      day_of_week: formDay,
+      jp_count: formJpCount,
+      start_time: formStartTime,
+      is_active: formActive,
+    });
+
     setSavingSchedule(false);
     setFeedback({ variant: res.ok ? 'success' : 'error', message: res.message });
     if (res.ok) {
-      if (!editingSchedule && keepAddingNext) {
-        setFormPeriod((p) => (p < 12 ? p + 1 : 1));
+      if (!editingSchedule && keepAddingNext && res.nextStartTime) {
+        // Otomatis majukan jam mulai ke jam selesai jadwal yang baru disimpan (lewati istirahat bila kena)
+        const nextSuggested = suggestNextStartTime({
+          existingClassDaySchedules: [
+            {
+              start_time: formStartTime,
+              end_time: res.nextStartTime,
+              is_active: true,
+            },
+          ],
+          settings: initialSettings,
+        });
+        setFormStartTime(nextSuggested);
       } else {
         setScheduleModalOpen(false);
       }
       router.refresh();
     }
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault();
+    setSavingSettings(true);
+    setFeedback(null);
+    const res = await saveScheduleSettingsAction({
+      jp_duration_minutes: jpDuration,
+      school_start_time: schoolStartTime,
+      breaks: breaksList,
+      recalculateExisting: recalcOnSave,
+    });
+    setSavingSettings(false);
+    setFeedback({ variant: res.ok ? 'success' : 'error', message: res.message });
+    if (res.ok) {
+      setRecalcOnSave(false);
+      router.refresh();
+    }
+  }
+
+  function addBreakRow() {
+    setBreaksList((prev) => [
+      ...prev,
+      {
+        id: `break-${Date.now()}`,
+        label: 'Istirahat Tambahan',
+        type: 'istirahat',
+        start_time: '10:50',
+        end_time: '11:05',
+        is_active: true,
+      },
+    ]);
+  }
+
+  function updateBreakRow(
+    id: string,
+    patch: Partial<ScheduleBreakConfig>
+  ) {
+    setBreaksList((prev) =>
+      prev.map((b) => (b.id === id ? { ...b, ...patch } : b))
+    );
+  }
+
+  function removeBreakRow(id: string) {
+    setBreaksList((prev) => prev.filter((b) => b.id !== id));
   }
 
   async function handleToggleSchedule(row: ScheduleRowItem) {
@@ -419,13 +636,14 @@ export function ScheduleManagement({
           : `Kelas ${classes.find((c) => c.id === selectedClassId)?.class_name ?? ''}`;
       await exportSchedulesToExcel({
         academicYearName: activeYearName,
-        filterSummary: `${dayLabel} • ${classLabel}`,
+        filterSummary: `${dayLabel} • ${classLabel} • 1 JP = ${initialSettings.jp_duration_minutes} menit`,
         printedAtLabel,
         printedByName,
         items: filteredSchedules.map((s) => ({
           academicYearName: s.academic_year_name,
           dayLabel: SCHOOL_DAY_LABELS[s.day_of_week] ?? '-',
           periodNumber: s.period_number,
+          jpCount: s.jp_count,
           startTime: s.start_time,
           endTime: s.end_time,
           className: s.class_name,
@@ -450,6 +668,7 @@ export function ScheduleManagement({
         full_name: s.full_name,
         role: ROLE_LABELS[s.role],
       })),
+      settings: initialSettings,
     });
   }
 
@@ -468,17 +687,45 @@ export function ScheduleManagement({
     return map;
   }, [staffList]);
 
+  // Helper untuk menampilkan jeda istirahat di antara dua slot dalam daftar jadwal kelas & hari tunggal
+  function getBreaksBetween(prevEnd: string | null, currStart: string) {
+    if (selectedDay === 'ALL' || selectedClassId === 'ALL') return [];
+    const prevMin = prevEnd ? timeToMinutes(prevEnd) : 0;
+    const currMin = timeToMinutes(currStart);
+    if (currMin === null) return [];
+    return initialSettings.breaks.filter((b) => {
+      if (!b.is_active) return false;
+      const bs = timeToMinutes(b.start_time);
+      const be = timeToMinutes(b.end_time);
+      if (bs === null || be === null) return false;
+      return prevEnd !== null && bs >= (prevMin ?? 0) && be <= currMin;
+    });
+  }
+
+  function getBreaksCrossedInside(startTime: string, endTime: string) {
+    const sMin = timeToMinutes(startTime);
+    const eMin = timeToMinutes(endTime);
+    if (sMin === null || eMin === null) return [];
+    return initialSettings.breaks.filter((b) => {
+      if (!b.is_active) return false;
+      const bs = timeToMinutes(b.start_time);
+      const be = timeToMinutes(b.end_time);
+      if (bs === null || be === null) return false;
+      return bs >= sMin && be <= eMin;
+    });
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-            Jadwal Pelajaran &amp; Penugasan Piket
+            Jadwal Pelajaran &amp; Pengaturan Waktu
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Pengaturan jadwal pembelajaran Senin–Jumat per mata pelajaran, guru
-            pengampu, serta jadwal Guru Piket MTs Muhammadiyah Tarogong.
+            Durasi aktif <strong>1 JP = {initialSettings.jp_duration_minutes} menit</strong> • Mulai{' '}
+            <strong>{initialSettings.school_start_time} WIB</strong> • Perhitungan jam selesai &amp; istirahat otomatis.
           </p>
         </div>
 
@@ -533,7 +780,7 @@ export function ScheduleManagement({
           type="button"
           onClick={() => setActiveTab('jadwal')}
           className={cn(
-            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
+            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
             activeTab === 'jadwal'
               ? 'bg-[#0f294a] text-white'
               : 'text-slate-600 hover:bg-slate-50'
@@ -542,11 +789,28 @@ export function ScheduleManagement({
           <CalendarClock className="h-4 w-4" />
           Jadwal Pelajaran ({filteredSchedules.length})
         </button>
+
+        {isAdmin ? (
+          <button
+            type="button"
+            onClick={() => setActiveTab('pengaturan')}
+            className={cn(
+              'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
+              activeTab === 'pengaturan'
+                ? 'bg-[#0f294a] text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            )}
+          >
+            <Settings2 className="h-4 w-4" />
+            Pengaturan Durasi &amp; Istirahat
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={() => setActiveTab('guru')}
           className={cn(
-            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
+            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
             activeTab === 'guru'
               ? 'bg-[#0f294a] text-white'
               : 'text-slate-600 hover:bg-slate-50'
@@ -555,11 +819,12 @@ export function ScheduleManagement({
           <Users className="h-4 w-4" />
           Mapel &amp; Kelas per Guru ({teacherLoadSummaries.length})
         </button>
+
         <button
           type="button"
           onClick={() => setActiveTab('piket')}
           className={cn(
-            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
+            'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
             activeTab === 'piket'
               ? 'bg-[#0f294a] text-white'
               : 'text-slate-600 hover:bg-slate-50'
@@ -568,12 +833,13 @@ export function ScheduleManagement({
           <ShieldCheck className="h-4 w-4" />
           Jadwal Guru Piket
         </button>
+
         {isAdmin ? (
           <button
             type="button"
             onClick={() => setActiveTab('mapel')}
             className={cn(
-              'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
+              'inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:text-sm',
               activeTab === 'mapel'
                 ? 'bg-[#0f294a] text-white'
                 : 'text-slate-600 hover:bg-slate-50'
@@ -585,6 +851,7 @@ export function ScheduleManagement({
         ) : null}
       </div>
 
+      {/* TAB 1: JADWAL PELAJARAN */}
       {activeTab === 'jadwal' ? (
         <>
           {/* Filter Bar */}
@@ -690,46 +957,111 @@ export function ScheduleManagement({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Matematika, 7A, nama guru..."
+                    placeholder="Matematika, 7A, guru..."
                     className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-900"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-3 text-xs">
-              <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={onlyMySchedules}
-                  onChange={(e) => setOnlyMySchedules(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300"
-                />
-                Tampilkan jadwal mengajar saya saja
-              </label>
-
-              {isAdmin ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-3 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
                 <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
                   <input
                     type="checkbox"
-                    checked={showInactive}
-                    onChange={(e) => setShowInactive(e.target.checked)}
+                    checked={onlyMySchedules}
+                    onChange={(e) => setOnlyMySchedules(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300"
                   />
-                  Tampilkan jadwal nonaktif
+                  Tampilkan jadwal mengajar saya saja
                 </label>
-              ) : null}
+
+                {isAdmin ? (
+                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={showInactive}
+                      onChange={(e) => setShowInactive(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    Tampilkan jadwal nonaktif
+                  </label>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                {initialSettings.breaks
+                  .filter((b) => b.is_active)
+                  .map((b) => (
+                    <span
+                      key={b.id}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900"
+                    >
+                      <Coffee className="h-3 w-3" />
+                      {b.label}: {b.start_time}–{b.end_time}
+                    </span>
+                  ))}
+              </div>
             </div>
           </section>
 
-          {/* Schedule List */}
+          {/* Ringkasan Total Waktu & Perkiraan Jam Selesai Otomatis */}
+          {scheduleSummary ? (
+            <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Total Mapel &amp; JP
+                </p>
+                <p className="mt-1 text-lg font-bold text-slate-900">
+                  {scheduleSummary.subjectCount} Mapel • {scheduleSummary.totalJp} JP
+                </p>
+              </div>
+              <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-800">
+                  Total Waktu Belajar
+                </p>
+                <p className="mt-1 text-lg font-bold text-sky-950">
+                  {formatDurationMinutes(scheduleSummary.totalLearningMinutes)}
+                </p>
+                <p className="text-[11px] text-sky-700">
+                  ({scheduleSummary.totalJp} JP × {initialSettings.jp_duration_minutes} menit)
+                </p>
+              </div>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+                  Waktu Istirahat
+                </p>
+                <p className="mt-1 text-lg font-bold text-amber-950">
+                  {scheduleSummary.totalBreakMinutes > 0
+                    ? formatDurationMinutes(scheduleSummary.totalBreakMinutes)
+                    : 'Tidak melewati istirahat'}
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  Tidak dihitung sebagai JP
+                </p>
+              </div>
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                  Perkiraan Jam Selesai
+                </p>
+                <p className="mt-1 text-lg font-bold text-emerald-950">
+                  {scheduleSummary.estimatedFinish} WIB
+                </p>
+                <p className="text-[11px] text-emerald-800">
+                  Mulai {scheduleSummary.firstStart} WIB
+                </p>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Daftar Jadwal */}
           {filteredSchedules.length === 0 ? (
             <EmptyState
               icon={CalendarClock}
               title="Belum ada jadwal pelajaran yang cocok"
               description={
                 isAdmin
-                  ? 'Tambahkan jadwal pelajaran secara manual atau unggah melalui menu Impor Jadwal Excel menggunakan template resmi.'
+                  ? 'Klik "Tambah Jadwal" (cukup pilih Hari, Kelas, Mapel, Guru, Jam Mulai, dan Jumlah JP) atau unggah file Excel jadwal.'
                   : 'Belum ada jadwal pelajaran yang terdaftar pada filter hari/kelas ini.'
               }
             />
@@ -737,93 +1069,131 @@ export function ScheduleManagement({
             <>
               {/* Mobile Card View */}
               <div className="space-y-3 lg:hidden">
-                {filteredSchedules.map((row) => {
+                {filteredSchedules.map((row, idx) => {
+                  const prevRow = idx > 0 ? filteredSchedules[idx - 1] : null;
+                  const betweenBreaks = getBreaksBetween(
+                    prevRow ? prevRow.end_time : null,
+                    row.start_time
+                  );
+                  const insideBreaks = getBreaksCrossedInside(
+                    row.start_time,
+                    row.end_time
+                  );
                   const live = isLiveNow(row);
                   const canAbsenHere =
                     row.is_active &&
                     row.day_of_week === todayDayOfWeek &&
                     (isAdmin || row.teacher_id === currentUserId);
                   return (
-                    <div
-                      key={row.id}
-                      className={cn(
-                        'rounded-2xl border bg-white p-4 shadow-xs',
-                        live
-                          ? 'border-emerald-300 ring-1 ring-emerald-200'
-                          : 'border-slate-200',
-                        !row.is_active && 'opacity-65'
-                      )}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-lg bg-[#0f294a] px-2 py-0.5 text-xs font-bold text-white">
-                              {SCHOOL_DAY_LABELS[row.day_of_week]} • JP{' '}
-                              {row.period_number}
-                            </span>
-                            <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-800">
-                              Kelas {row.class_name}
-                            </span>
-                            {live ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-                                Sedang Berlangsung
-                              </span>
-                            ) : null}
-                          </div>
-                          <h3 className="mt-2 text-base font-bold text-slate-900">
-                            {row.subject_name}{' '}
-                            <span className="text-xs font-medium text-slate-500">
-                              ({row.subject_code})
-                            </span>
-                          </h3>
-                          <p className="mt-0.5 text-xs text-slate-600">
-                            Guru: <strong>{row.teacher_name}</strong>
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            Waktu: {formatTimeShort(row.start_time)} –{' '}
-                            {formatTimeShort(row.end_time)} WIB
-                          </p>
+                    <div key={row.id} className="space-y-2">
+                      {betweenBreaks.map((br) => (
+                        <div
+                          key={`${row.id}-${br.id}`}
+                          className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Coffee className="h-3.5 w-3.5" />
+                            {br.label}
+                          </span>
+                          <span>
+                            {br.start_time} – {br.end_time} WIB
+                          </span>
                         </div>
-                      </div>
+                      ))}
 
-                      <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
-                        {canAbsenHere ? (
-                          <Link
-                            href={`/absensi?tanggal=${todayIso}&jadwal=${row.id}`}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                          >
-                            <ClipboardCheck className="h-3.5 w-3.5" />
-                            Buka Presensi
-                          </Link>
+                      <div
+                        className={cn(
+                          'rounded-2xl border bg-white p-4 shadow-xs',
+                          live
+                            ? 'border-emerald-300 ring-1 ring-emerald-200'
+                            : 'border-slate-200',
+                          !row.is_active && 'opacity-65'
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-lg bg-[#0f294a] px-2.5 py-0.5 text-xs font-bold text-white">
+                              {SCHOOL_DAY_LABELS[row.day_of_week]} • Kelas{' '}
+                              {row.class_name}
+                            </span>
+                            <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-900">
+                              {row.jp_count} JP (
+                              {row.jp_count * initialSettings.jp_duration_minutes}{' '}
+                              mnt)
+                            </span>
+                          </div>
+                          {live ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+                              Berlangsung
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <h3 className="mt-2 text-base font-bold text-slate-900">
+                          {row.subject_name}{' '}
+                          <span className="text-xs font-medium text-slate-500">
+                            ({row.subject_code})
+                          </span>
+                        </h3>
+                        <p className="mt-0.5 text-xs text-slate-700">
+                          Guru: <strong>{row.teacher_name}</strong>
+                        </p>
+                        <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                          <Clock className="h-3.5 w-3.5 text-sky-700" />
+                          {formatTimeShort(row.start_time)} –{' '}
+                          {formatTimeShort(row.end_time)} WIB
+                        </p>
+                        {insideBreaks.length > 0 ? (
+                          <p className="mt-1 text-[11px] font-medium text-amber-800">
+                            Melewati{' '}
+                            {insideBreaks
+                              .map(
+                                (b) =>
+                                  `${b.label} (${b.start_time}–${b.end_time})`
+                              )
+                              .join(', ')}
+                          </p>
                         ) : null}
-                        {isAdmin ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openEditSchedule(row)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+
+                        <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                          {canAbsenHere ? (
+                            <Link
+                              href={`/absensi?tanggal=${todayIso}&jadwal=${row.id}`}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                             >
-                              <Pencil className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleSchedule(row)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800"
-                            >
-                              {row.is_active ? 'Nonaktifkan' : 'Aktifkan'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(row)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Hapus
-                            </button>
-                          </>
-                        ) : null}
+                              <ClipboardCheck className="h-3.5 w-3.5" />
+                              Buka Presensi
+                            </Link>
+                          ) : null}
+                          {isAdmin ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditSchedule(row)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleSchedule(row)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800"
+                              >
+                                {row.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(row)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Hapus
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   );
@@ -837,16 +1207,22 @@ export function ScheduleManagement({
                     <thead className="bg-slate-50">
                       <tr>
                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                          Hari &amp; Jam
-                        </th>
-                        <th className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
-                          Kelas
+                          Hari &amp; Kelas
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                           Mata Pelajaran
                         </th>
                         <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                           Guru Pengampu
+                        </th>
+                        <th className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Jumlah JP
+                        </th>
+                        <th className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Jam Mulai
+                        </th>
+                        <th className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Jam Selesai
                         </th>
                         <th className="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
                           Status
@@ -857,106 +1233,146 @@ export function ScheduleManagement({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
-                      {filteredSchedules.map((row) => {
+                      {filteredSchedules.map((row, idx) => {
+                        const prevRow =
+                          idx > 0 ? filteredSchedules[idx - 1] : null;
+                        const betweenBreaks = getBreaksBetween(
+                          prevRow ? prevRow.end_time : null,
+                          row.start_time
+                        );
+                        const insideBreaks = getBreaksCrossedInside(
+                          row.start_time,
+                          row.end_time
+                        );
                         const live = isLiveNow(row);
                         const canAbsenHere =
                           row.is_active &&
                           row.day_of_week === todayDayOfWeek &&
                           (isAdmin || row.teacher_id === currentUserId);
                         return (
-                          <tr
-                            key={row.id}
-                            className={cn(
-                              'hover:bg-slate-50/70',
-                              live && 'bg-emerald-50/40',
-                              !row.is_active && 'opacity-60'
-                            )}
-                          >
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900">
-                                {SCHOOL_DAY_LABELS[row.day_of_week]} • Jam ke-
-                                {row.period_number}
-                              </div>
-                              <div className="text-xs text-slate-500">
-                                {formatTimeShort(row.start_time)} –{' '}
-                                {formatTimeShort(row.end_time)} WIB
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              <span className="inline-flex rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-800">
-                                {row.class_name}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900">
-                                {row.subject_name}
-                              </div>
-                              <div className="text-xs text-slate-500">
-                                Kode: {row.subject_code}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 font-medium text-slate-800">
-                              {row.teacher_name}
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              {live ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-                                  Berlangsung
-                                </span>
-                              ) : row.is_active ? (
-                                <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
-                                  Aktif
-                                </span>
-                              ) : (
-                                <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-                                  Nonaktif
-                                </span>
+                          <Fragment key={row.id}>
+                            {betweenBreaks.map((br) => (
+                              <tr
+                                key={`${row.id}-brk-${br.id}`}
+                                className="bg-amber-50/80"
+                              >
+                                <td
+                                  colSpan={8}
+                                  className="px-4 py-2 text-xs font-semibold text-amber-900"
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    <Coffee className="h-3.5 w-3.5 text-amber-700" />
+                                    {br.label} ({br.start_time} – {br.end_time}{' '}
+                                    WIB • Tidak dihitung sebagai JP)
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                            <tr
+                              className={cn(
+                                'hover:bg-slate-50/70',
+                                live && 'bg-emerald-50/40',
+                                !row.is_active && 'opacity-60'
                               )}
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {canAbsenHere ? (
-                                  <Link
-                                    href={`/absensi?tanggal=${todayIso}&jadwal=${row.id}`}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                                  >
-                                    <ClipboardCheck className="h-3.5 w-3.5" />
-                                    Presensi
-                                  </Link>
-                                ) : null}
-                                {isAdmin ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditSchedule(row)}
-                                      className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
-                                      title="Edit Jadwal"
+                            >
+                              <td className="px-4 py-3">
+                                <div className="font-semibold text-slate-900">
+                                  {SCHOOL_DAY_LABELS[row.day_of_week]}
+                                </div>
+                                <span className="mt-0.5 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-800">
+                                  Kelas {row.class_name}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-semibold text-slate-900">
+                                  {row.subject_name}
+                                </div>
+                                <div className="text-xs text-slate-500">
+                                  Kode: {row.subject_code}
+                                  {insideBreaks.length > 0
+                                    ? ` • Melewati ${insideBreaks.map((b) => b.label).join(', ')}`
+                                    : ''}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 font-medium text-slate-800">
+                                {row.teacher_name}
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                <span className="inline-flex rounded-lg bg-sky-100 px-2.5 py-1 text-xs font-bold text-sky-900">
+                                  {row.jp_count} JP
+                                </span>
+                                <div className="mt-0.5 text-[11px] text-slate-500">
+                                  {row.jp_count *
+                                    initialSettings.jp_duration_minutes}{' '}
+                                  menit
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-center font-mono text-xs font-bold text-slate-900">
+                                {formatTimeShort(row.start_time)} WIB
+                              </td>
+                              <td className="px-4 py-3 text-center font-mono text-xs font-bold text-emerald-800">
+                                {formatTimeShort(row.end_time)} WIB
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                {live ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+                                    Berlangsung
+                                  </span>
+                                ) : row.is_active ? (
+                                  <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+                                    Aktif
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                                    Nonaktif
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {canAbsenHere ? (
+                                    <Link
+                                      href={`/absensi?tanggal=${todayIso}&jadwal=${row.id}`}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                                     >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleToggleSchedule(row)
-                                      }
-                                      className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                                    >
-                                      {row.is_active ? 'Nonaktif' : 'Aktifkan'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setDeleteTarget(row)}
-                                      className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
-                                      title="Hapus Jadwal"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  </>
-                                ) : null}
-                              </div>
-                            </td>
-                          </tr>
+                                      <ClipboardCheck className="h-3.5 w-3.5" />
+                                      Presensi
+                                    </Link>
+                                  ) : null}
+                                  {isAdmin ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditSchedule(row)}
+                                        className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                                        title="Edit Jadwal"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleToggleSchedule(row)
+                                        }
+                                        className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                                      >
+                                        {row.is_active ? 'Nonaktif' : 'Aktifkan'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setDeleteTarget(row)}
+                                        className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
+                                        title="Hapus Jadwal"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </>
+                                  ) : null}
+                                </div>
+                              </td>
+                            </tr>
+                          </Fragment>
                         );
                       })}
                     </tbody>
@@ -968,7 +1384,258 @@ export function ScheduleManagement({
         </>
       ) : null}
 
-      {/* Tab Mapel & Kelas per Guru */}
+      {/* TAB 2: PENGATURAN DURASI & WAKTU ISTIRAHAT (ADMIN) */}
+      {activeTab === 'pengaturan' && isAdmin ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+          <div className="mb-5">
+            <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+              Pengaturan Durasi Jam Pelajaran &amp; Waktu Istirahat
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 sm:text-sm">
+              Ubah durasi 1 JP, jam mulai belajar, serta jadwal istirahat &amp;
+              istirahat salat kapan saja. Sistem menggunakan pengaturan ini untuk
+              menghitung jam selesai secara otomatis.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSaveSettings(e)}
+            className="space-y-6"
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Durasi 1 Jam Pelajaran (Menit)
+                </label>
+                <div className="mt-2 flex items-center gap-3">
+                  <input
+                    type="number"
+                    min={10}
+                    max={120}
+                    value={jpDuration}
+                    onChange={(e) =>
+                      setJpDuration(Number(e.target.value) || 35)
+                    }
+                    required
+                    className="w-28 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base font-bold text-slate-900"
+                  />
+                  <span className="text-sm text-slate-600">
+                    menit / JP (default 35 menit)
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Waktu Mulai Pelajaran Harian (WIB)
+                </label>
+                <div className="mt-2 flex items-center gap-3">
+                  <input
+                    type="time"
+                    value={schoolStartTime}
+                    onChange={(e) => setSchoolStartTime(e.target.value)}
+                    required
+                    className="w-36 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base font-bold text-slate-900"
+                  />
+                  <span className="text-sm text-slate-600">
+                    Contoh: 07:00 WIB
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Daftar Waktu Istirahat & Istirahat Salat */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Daftar Waktu Istirahat &amp; Istirahat Salat
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Jika pelajaran melewati jam istirahat di bawah ini, sistem
+                    otomatis melewati durasi istirahat dan tidak menghitungnya
+                    sebagai JP.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addBreakRow}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <Plus className="h-4 w-4" />
+                  Tambah Waktu Istirahat
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {breaksList.map((br) => (
+                  <div
+                    key={br.id}
+                    className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 sm:grid-cols-12 sm:items-end"
+                  >
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-500">
+                        Nama Istirahat
+                      </label>
+                      <input
+                        type="text"
+                        value={br.label}
+                        onChange={(e) =>
+                          updateBreakRow(br.id, { label: e.target.value })
+                        }
+                        required
+                        className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-500">
+                        Jenis
+                      </label>
+                      <select
+                        value={br.type}
+                        onChange={(e) =>
+                          updateBreakRow(br.id, {
+                            type:
+                              e.target.value === 'salat' ? 'salat' : 'istirahat',
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-sm"
+                      >
+                        <option value="istirahat">Istirahat</option>
+                        <option value="salat">Istirahat Salat</option>
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-500">
+                        Mulai
+                      </label>
+                      <input
+                        type="time"
+                        value={br.start_time}
+                        onChange={(e) =>
+                          updateBreakRow(br.id, { start_time: e.target.value })
+                        }
+                        required
+                        className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold uppercase text-slate-500">
+                        Selesai
+                      </label>
+                      <input
+                        type="time"
+                        value={br.end_time}
+                        onChange={(e) =>
+                          updateBreakRow(br.id, { end_time: e.target.value })
+                        }
+                        required
+                        className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 sm:col-span-2 sm:justify-end">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={br.is_active}
+                          onChange={(e) =>
+                            updateBreakRow(br.id, {
+                              is_active: e.target.checked,
+                            })
+                          }
+                          className="h-4 w-4 rounded border-slate-300"
+                        />
+                        Aktif
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => removeBreakRow(br.id)}
+                        className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-rose-700 hover:bg-rose-100"
+                        title="Hapus slot istirahat"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Simulasi langsung */}
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 text-xs text-sky-900">
+              <p className="font-bold">
+                Simulasi Perhitungan Otomatis dengan Pengaturan di Atas:
+              </p>
+              {(() => {
+                const ex1 = calculateScheduleTimeWindow({
+                  startTime: schoolStartTime,
+                  jpCount: 2,
+                  jpDurationMinutes: jpDuration,
+                  breaks: liveSettings.breaks,
+                });
+                const ex2 = calculateScheduleTimeWindow({
+                  startTime: schoolStartTime,
+                  jpCount: 6,
+                  jpDurationMinutes: jpDuration,
+                  breaks: liveSettings.breaks,
+                });
+                return (
+                  <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                    <li>
+                      Mapel <strong>2 JP</strong> mulai {schoolStartTime} WIB →
+                      selesai pukul{' '}
+                      <strong>{ex1.ok ? ex1.endTime : '-'} WIB</strong> (
+                      {2 * jpDuration} menit efektif)
+                    </li>
+                    <li>
+                      Total <strong>6 JP</strong> berurutan dari{' '}
+                      {schoolStartTime} WIB → perkiraan selesai pukul{' '}
+                      <strong>{ex2.ok ? ex2.endTime : '-'} WIB</strong>
+                      {ex2.ok && ex2.breakMinutesSkipped > 0
+                        ? ` (sudah melewati ${ex2.breakMinutesSkipped} menit waktu istirahat)`
+                        : ''}
+                    </li>
+                  </ul>
+                );
+              })()}
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={recalcOnSave}
+                onChange={(e) => setRecalcOnSave(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300"
+              />
+              <span>
+                <strong>Hitung ulang otomatis jam mulai &amp; selesai seluruh jadwal aktif yang sudah ada</strong>{' '}
+                secara berurutan per kelas berdasarkan pengaturan durasi &amp;
+                istirahat baru ini. (Jika tidak dicentang, pengaturan berlaku untuk
+                jadwal baru/edit berikutnya.)
+              </span>
+            </label>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#0f294a] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {savingSettings
+                  ? 'Menyimpan Pengaturan...'
+                  : 'Simpan Pengaturan Jadwal'}
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+
+      {/* TAB 3: MAPEL & KELAS PER GURU */}
       {activeTab === 'guru' ? (
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
           <div className="mb-4">
@@ -976,9 +1643,8 @@ export function ScheduleManagement({
               Ringkasan Beban Mengajar Guru ({activeYearName})
             </h2>
             <p className="text-xs text-slate-500">
-              Satu guru dapat mengajar seluruh kelas (7A–9B) dan mengampu lebih
-              dari satu mata pelajaran. Klik &ldquo;Lihat Jadwal&rdquo; untuk
-              memfilter jadwal guru tersebut.
+              Satu guru dapat mengajar di seluruh kelas (7A–9B) pada jam yang
+              tidak bentrok serta mengampu lebih dari satu mata pelajaran.
             </p>
           </div>
 
@@ -1002,7 +1668,11 @@ export function ScheduleManagement({
                           {item.teacherName}
                         </p>
                         <p className="text-xs text-slate-500">
-                          {ROLE_LABELS[item.role]} • {item.totalJp} JP/Minggu
+                          {ROLE_LABELS[item.role]} • {item.totalJp} JP/Minggu (
+                          {formatDurationMinutes(
+                            item.totalJp * initialSettings.jp_duration_minutes
+                          )}
+                          )
                         </p>
                       </div>
                       {item.teachesAllClasses ? (
@@ -1035,6 +1705,7 @@ export function ScheduleManagement({
                       type="button"
                       onClick={() => {
                         setSelectedTeacherId(item.teacherId);
+                        setSelectedClassId('ALL');
                         setSelectedDay('ALL');
                         setActiveTab('jadwal');
                       }}
@@ -1050,7 +1721,7 @@ export function ScheduleManagement({
         </section>
       ) : null}
 
-      {/* Tab Jadwal Guru Piket */}
+      {/* TAB 4: JADWAL GURU PIKET */}
       {activeTab === 'piket' ? (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -1110,9 +1781,9 @@ export function ScheduleManagement({
                   Atur Penugasan Hari Piket per Akun Guru / Staf
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Satu akun Guru atau Wali Kelas dapat langsung ditugaskan menjadi
-                  Guru Piket pada hari tertentu (Senin–Jumat) tanpa membuat akun
-                  ganda.
+                  Satu akun Guru atau Wali Kelas dapat langsung ditugaskan
+                  menjadi Guru Piket pada hari tertentu (Senin–Jumat) tanpa
+                  membuat akun ganda.
                 </p>
               </div>
               <div className="divide-y divide-slate-100">
@@ -1152,7 +1823,7 @@ export function ScheduleManagement({
         </div>
       ) : null}
 
-      {/* Tab Mata Pelajaran */}
+      {/* TAB 5: MATA PELAJARAN */}
       {activeTab === 'mapel' && isAdmin ? (
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
@@ -1161,7 +1832,8 @@ export function ScheduleManagement({
                 Daftar Mata Pelajaran
               </h2>
               <p className="text-xs text-slate-500">
-                Kelola kode dan nama mata pelajaran resmi untuk jadwal pelajaran.
+                Data master mata pelajaran yang digunakan pada dropdown pengisian
+                jadwal.
               </p>
             </div>
             <button
@@ -1178,7 +1850,7 @@ export function ScheduleManagement({
             <EmptyState
               icon={BookOpen}
               title="Belum ada mata pelajaran"
-              description="Klik Tambah Mapel atau langsung impor Jadwal Pelajaran Excel untuk membuat mata pelajaran secara otomatis."
+              description="Klik Tambah Mapel agar tersedia pilihan mata pelajaran saat mengisi jadwal."
             />
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1217,7 +1889,7 @@ export function ScheduleManagement({
         </section>
       ) : null}
 
-      {/* Modal Tambah / Edit Jadwal */}
+      {/* MODAL TAMBAH / EDIT JADWAL (OTOMATIS JAM SELESAI & ANTI-BENTROK) */}
       <Modal
         open={scheduleModalOpen}
         onClose={() => !savingSchedule && setScheduleModalOpen(false)}
@@ -1226,32 +1898,65 @@ export function ScheduleManagement({
         }
       >
         <form onSubmit={(e) => void handleSaveSchedule(e)} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Tahun Pelajaran
-            </label>
-            <select
-              value={formYearId}
-              onChange={(e) => setFormYearId(e.target.value)}
-              required
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              {academicYears.map((y) => (
-                <option key={y.id} value={y.id}>
-                  {y.year_name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Tahun Pelajaran
+              </label>
+              <select
+                value={formYearId}
+                onChange={(e) => setFormYearId(e.target.value)}
+                required
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                {academicYears.map((y) => (
+                  <option key={y.id} value={y.id}>
+                    {y.year_name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          {editingSchedule ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Hari
+              </label>
+              <select
+                value={formDay}
+                onChange={(e) => {
+                  const nextDay = Number(e.target.value);
+                  setFormDay(nextDay);
+                  if (!editingSchedule) {
+                    setFormStartTime(
+                      suggestStartFor(formYearId, formClassId, nextDay)
+                    );
+                  }
+                }}
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              >
+                {SCHOOL_DAY_OPTIONS.map((d) => (
+                  <option key={d.value} value={d.value}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700">
                 Kelas
               </label>
               <select
                 value={formClassId}
-                onChange={(e) => setFormClassId(e.target.value)}
+                onChange={(e) => {
+                  const nextClass = e.target.value;
+                  setFormClassId(nextClass);
+                  if (!editingSchedule) {
+                    setFormStartTime(
+                      suggestStartFor(formYearId, nextClass, formDay)
+                    );
+                  }
+                }}
                 required
                 className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               >
@@ -1262,124 +1967,11 @@ export function ScheduleManagement({
                 ))}
               </select>
             </div>
-          ) : (
-            <div>
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Pilih Kelas (Bisa 1, beberapa, atau seluruh kelas)
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormClassIds(
-                      formClassIds.length === classes.length
-                        ? []
-                        : classes.map((c) => c.id)
-                    )
-                  }
-                  className="text-[11px] font-semibold text-sky-700 hover:underline"
-                >
-                  {formClassIds.length === classes.length
-                    ? 'Kosongkan'
-                    : 'Pilih Semua Kelas'}
-                </button>
-              </div>
-              <div className="mt-1.5 grid grid-cols-3 gap-2 sm:grid-cols-6">
-                {classes.map((c) => {
-                  const checked = formClassIds.includes(c.id);
-                  return (
-                    <label
-                      key={c.id}
-                      className={cn(
-                        'flex cursor-pointer items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition',
-                        checked
-                          ? 'border-[#0f294a] bg-[#0f294a] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setFormClassIds((prev) =>
-                            prev.includes(c.id)
-                              ? prev.filter((id) => id !== c.id)
-                              : [...prev, c.id]
-                          )
-                        }
-                        className="sr-only"
-                      />
-                      {c.class_name}
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Hari
-              </label>
-              <select
-                value={formDay}
-                onChange={(e) => setFormDay(Number(e.target.value))}
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              >
-                {SCHOOL_DAY_OPTIONS.map((d) => (
-                  <option key={d.value} value={d.value}>
-                    {d.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Jam Pelajaran Ke-
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={12}
-                value={formPeriod}
-                onChange={(e) => setFormPeriod(Number(e.target.value))}
-                required
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Jam Mulai (WIB)
-              </label>
-              <input
-                type="time"
-                value={formStartTime}
-                onChange={(e) => setFormStartTime(e.target.value)}
-                required
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Jam Selesai (WIB)
-              </label>
-              <input
-                type="time"
-                value={formEndTime}
-                onChange={(e) => setFormEndTime(e.target.value)}
-                required
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700">
-              Mata Pelajaran
+              Mata Pelajaran (Data Master)
             </label>
             <select
               value={formSubjectId}
@@ -1397,7 +1989,7 @@ export function ScheduleManagement({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700">
-              Guru Pengampu
+              Guru Pengampu (Data Master Akun Staf)
             </label>
             <select
               value={formTeacherId}
@@ -1412,6 +2004,85 @@ export function ScheduleManagement({
               ))}
             </select>
           </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Jam Mulai (WIB)
+              </label>
+              <input
+                type="time"
+                value={formStartTime}
+                onChange={(e) => setFormStartTime(e.target.value)}
+                required
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Jumlah JP (1 JP = {initialSettings.jp_duration_minutes} mnt)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={12}
+                value={formJpCount}
+                onChange={(e) =>
+                  setFormJpCount(
+                    Math.max(1, Math.min(12, Number(e.target.value) || 1))
+                  )
+                }
+                required
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold"
+              />
+            </div>
+          </div>
+
+          {/* Pratinjau Perhitungan Waktu Otomatis */}
+          {formCalculation.ok ? (
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-sky-950">
+                  Jam Pelajaran Otomatis:
+                </span>
+                <span className="rounded-lg bg-[#0f294a] px-2.5 py-1 font-mono text-xs font-bold text-white">
+                  {formCalculation.effectiveStartTime} –{' '}
+                  {formCalculation.endTime} WIB
+                </span>
+              </div>
+              <p className="mt-1.5 text-sky-900">
+                Durasi belajar efektif:{' '}
+                <strong>
+                  {formCalculation.instructionalMinutes} menit ({formCalculation.jpCount} JP)
+                </strong>
+                {formCalculation.effectiveStartTime !== formStartTime
+                  ? ` • Mulai digeser dari ${formStartTime} ke ${formCalculation.effectiveStartTime} karena bertepatan dengan waktu istirahat.`
+                  : ''}
+              </p>
+              {formCalculation.crossedBreaks.length > 0 ? (
+                <p className="mt-1 font-semibold text-amber-900">
+                  Otomatis melewati:{' '}
+                  {formCalculation.crossedBreaks
+                    .map(
+                      (b) =>
+                        `${b.label} (${b.start_time}–${b.end_time}, ${b.durationMinutes} mnt)`
+                    )
+                    .join(' & ')}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <Alert variant="error">{formCalculation.message}</Alert>
+          )}
+
+          {/* Peringatan Bentrok Langsung */}
+          {formConflictMessage ? (
+            <div className="flex items-start gap-2 rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-xs font-semibold text-rose-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span>{formConflictMessage}</span>
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center gap-4">
             <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
@@ -1432,7 +2103,7 @@ export function ScheduleManagement({
                   onChange={(e) => setKeepAddingNext(e.target.checked)}
                   className="h-4 w-4 rounded border-slate-300"
                 />
-                Lanjut tambah jam/mapel berikutnya setelah simpan
+                Lanjut tambah jadwal berikutnya (jam mulai otomatis bersambung)
               </label>
             ) : null}
           </div>
@@ -1449,7 +2120,9 @@ export function ScheduleManagement({
             <button
               type="submit"
               disabled={
-                savingSchedule || (!editingSchedule && formClassIds.length === 0)
+                savingSchedule ||
+                !formCalculation.ok ||
+                Boolean(formConflictMessage)
               }
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f294a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
             >
@@ -1477,7 +2150,7 @@ export function ScheduleManagement({
               type="text"
               value={subCode}
               onChange={(e) => setSubCode(e.target.value.toUpperCase())}
-              placeholder="Contoh: MTK, BIN, PAI"
+              placeholder="Contoh: MTK, BIN, IPS"
               required
               className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm uppercase"
             />
@@ -1490,7 +2163,7 @@ export function ScheduleManagement({
               type="text"
               value={subName}
               onChange={(e) => setSubName(e.target.value)}
-              placeholder="Contoh: Matematika"
+              placeholder="Contoh: Ilmu Pengetahuan Sosial"
               required
               className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
             />
@@ -1591,7 +2264,7 @@ export function ScheduleManagement({
         title="Hapus Jadwal Pelajaran?"
         description={
           deleteTarget
-            ? `Jadwal ${deleteTarget.subject_name} (${SCHOOL_DAY_LABELS[deleteTarget.day_of_week]} JP ${deleteTarget.period_number}, Kelas ${deleteTarget.class_name}) akan dihapus permanen jika belum memiliki riwayat presensi/monitoring.`
+            ? `Jadwal ${deleteTarget.subject_name} (${SCHOOL_DAY_LABELS[deleteTarget.day_of_week]} ${formatTimeShort(deleteTarget.start_time)}–${formatTimeShort(deleteTarget.end_time)}, Kelas ${deleteTarget.class_name}) akan dihapus permanen jika belum memiliki riwayat presensi/monitoring.`
             : ''
         }
         confirmLabel="Ya, Hapus"

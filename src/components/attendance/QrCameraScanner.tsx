@@ -17,6 +17,8 @@ import { Alert } from '@/components/ui/Alert';
 export interface QrScanFeedback {
   ok: boolean;
   alreadyRecorded?: boolean;
+  studentName?: string;
+  studentNis?: string;
   message: string;
 }
 
@@ -174,6 +176,7 @@ export function QrCameraScanner({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
   const jsQrRef = useRef<JsQrFn | null>(null);
   const nativeDetectorRef = useRef<NativeBarcodeDetector | null>(null);
 
@@ -203,6 +206,21 @@ export function QrCameraScanner({
   const [scanResultBanner, setScanResultBanner] = useState<QrScanFeedback | null>(
     null
   );
+  const [overlayResult, setOverlayResult] = useState<QrScanFeedback | null>(
+    null
+  );
+
+  function showResultPopup(feedback: QrScanFeedback) {
+    setScanResultBanner(feedback);
+    setOverlayResult(feedback);
+    if (overlayTimerRef.current !== null) {
+      window.clearTimeout(overlayTimerRef.current);
+    }
+    overlayTimerRef.current = window.setTimeout(() => {
+      setOverlayResult(null);
+      overlayTimerRef.current = null;
+    }, 2400);
+  }
 
   function stopStreamOnly() {
     activeRunIdRef.current += 1;
@@ -210,6 +228,11 @@ export function QrCameraScanner({
       window.clearTimeout(scanTimerRef.current);
       scanTimerRef.current = null;
     }
+    if (overlayTimerRef.current !== null) {
+      window.clearTimeout(overlayTimerRef.current);
+      overlayTimerRef.current = null;
+    }
+    setOverlayResult(null);
 
     const currentStream = streamRef.current;
     streamRef.current = null;
@@ -257,14 +280,14 @@ export function QrCameraScanner({
     setProcessingScan(true);
     try {
       const result = await onScanRef.current(cleanToken);
-      setScanResultBanner(result);
+      showResultPopup(result);
       playBeepSound(result.ok);
     } catch {
       const errRes: QrScanFeedback = {
         ok: false,
         message: 'Koneksi gagal saat mengirim hasil pindai QR ke server.',
       };
-      setScanResultBanner(errRes);
+      showResultPopup(errRes);
       playBeepSound(false);
     } finally {
       processingRef.current = false;
@@ -621,7 +644,11 @@ export function QrCameraScanner({
       <div
         className={
           showViewport
-            ? 'mx-auto mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-sky-300 bg-slate-950 shadow-sm'
+            ? overlayResult
+              ? overlayResult.ok
+                ? 'mx-auto mt-4 w-full max-w-md overflow-hidden rounded-2xl border-4 border-emerald-500 bg-slate-950 shadow-md transition-colors'
+                : 'mx-auto mt-4 w-full max-w-md overflow-hidden rounded-2xl border-4 border-rose-500 bg-slate-950 shadow-md transition-colors'
+              : 'mx-auto mt-4 w-full max-w-md overflow-hidden rounded-2xl border-2 border-sky-300 bg-slate-950 shadow-sm transition-colors'
             : 'hidden'
         }
       >
@@ -636,8 +663,48 @@ export function QrCameraScanner({
 
           {/* Bingkai bidik visual (pemindaian tetap membaca seluruh layar penuh) */}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="h-48 w-48 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(15,23,42,0.28)] sm:h-56 sm:w-56" />
+            <div
+              className={
+                overlayResult
+                  ? overlayResult.ok
+                    ? 'h-48 w-48 rounded-2xl border-4 border-emerald-400 shadow-[0_0_0_9999px_rgba(6,78,59,0.38)] sm:h-56 sm:w-56'
+                    : 'h-48 w-48 rounded-2xl border-4 border-rose-400 shadow-[0_0_0_9999px_rgba(127,29,29,0.42)] sm:h-56 sm:w-56'
+                  : 'h-48 w-48 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(15,23,42,0.28)] sm:h-56 sm:w-56'
+              }
+            />
           </div>
+
+          {/* Notifikasi Overlay BERHASIL / GAGAL langsung di layar kamera */}
+          {overlayResult ? (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+              <div
+                role="status"
+                aria-live="assertive"
+                className={
+                  overlayResult.ok
+                    ? 'flex max-w-xs flex-col items-center rounded-2xl border-2 border-emerald-200 bg-emerald-600/95 px-6 py-4 text-center text-white shadow-xl backdrop-blur-xs'
+                    : 'flex max-w-xs flex-col items-center rounded-2xl border-2 border-rose-200 bg-rose-600/95 px-6 py-4 text-center text-white shadow-xl backdrop-blur-xs'
+                }
+              >
+                {overlayResult.ok ? (
+                  <CheckCircle2 className="h-11 w-11 text-white" />
+                ) : (
+                  <XCircle className="h-11 w-11 text-white" />
+                )}
+                <p className="mt-1.5 text-xl font-extrabold tracking-wide uppercase">
+                  {overlayResult.ok ? 'Berhasil' : 'Gagal'}
+                </p>
+                {overlayResult.studentName ? (
+                  <p className="mt-0.5 text-sm font-bold text-white">
+                    {overlayResult.studentName}
+                  </p>
+                ) : null}
+                <p className="mt-1 text-xs font-medium text-white/95">
+                  {overlayResult.message}
+                </p>
+              </div>
+            </div>
+          ) : null}
 
           <div className="pointer-events-none absolute inset-x-0 bottom-2.5 flex justify-center px-3">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-950/80 px-3 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
@@ -650,21 +717,46 @@ export function QrCameraScanner({
         </div>
       </div>
 
-      {/* Hasil Scan Terakhir langsung di bawah kamera agar terlihat tanpa scroll */}
+      {/* Hasil Scan Terakhir langsung di bawah kamera agar tetap terbaca jelas */}
       {scanResultBanner ? (
         <div
+          role="status"
+          aria-live="polite"
           className={
             scanResultBanner.ok
-              ? 'mt-3 flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900'
-              : 'mt-3 flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-900'
+              ? 'mt-3 flex items-start gap-3 rounded-xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-950 shadow-xs'
+              : 'mt-3 flex items-start gap-3 rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-rose-950 shadow-xs'
           }
         >
           {scanResultBanner.ok ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
           ) : (
-            <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
           )}
-          <span>{scanResultBanner.message}</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={
+                  scanResultBanner.ok
+                    ? 'inline-flex rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-white'
+                    : 'inline-flex rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-white'
+                }
+              >
+                {scanResultBanner.ok ? 'Berhasil' : 'Gagal'}
+              </span>
+              {scanResultBanner.studentName ? (
+                <span className="text-sm font-bold text-slate-900">
+                  {scanResultBanner.studentName}
+                  {scanResultBanner.studentNis
+                    ? ` (${scanResultBanner.studentNis})`
+                    : ''}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 text-xs font-medium leading-relaxed">
+              {scanResultBanner.message}
+            </p>
+          </div>
         </div>
       ) : null}
     </div>

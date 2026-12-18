@@ -2,11 +2,23 @@
 
 import { revalidatePath } from 'next/cache';
 import { verifyServerAdmin } from '@/lib/auth/session';
+import {
+  calculateScheduleTimeWindow,
+  computeStartingPeriodNumber,
+  detectScheduleConflict,
+  minutesToTime,
+  normalizeScheduleBreaks,
+  normalizeScheduleSettings,
+  timeToMinutes,
+  type ConflictScheduleComparable,
+  type ScheduleSettingsView,
+} from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import {
   isValidUuid,
   normalizeScheduleTime,
 } from '@/lib/validations/master';
+import type { ScheduleBreakConfig } from '@/types/database';
 
 export interface ScheduleActionResult {
   ok: boolean;
@@ -15,6 +27,7 @@ export interface ScheduleActionResult {
 
 function revalidateSchedulePaths() {
   revalidatePath('/jadwal');
+  revalidatePath('/jadwal/import');
   revalidatePath('/absensi');
   revalidatePath('/monitoring-guru');
   revalidatePath('/laporan/mapel');
@@ -22,6 +35,183 @@ function revalidateSchedulePaths() {
   revalidatePath('/laporan/guru');
   revalidatePath('/dashboard');
   revalidatePath('/pengguna');
+}
+
+async function fetchActiveScheduleSettings(): Promise<ScheduleSettingsView> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from('schedule_settings')
+    .select('id, jp_duration_minutes, school_start_time, breaks')
+    .limit(1)
+    .maybeSingle();
+
+  return normalizeScheduleSettings(data);
+}
+
+interface JoinedConflictRow {
+  id: string;
+  academic_year_id: string;
+  class_id: string;
+  teacher_id: string;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  jp_count: number | null;
+  is_active: boolean;
+  classes: { class_name: string } | { class_name: string }[] | null;
+  subjects: { subject_name: string } | { subject_name: string }[] | null;
+}
+
+export async function saveScheduleSettingsAction(input: {
+  jp_duration_minutes: number;
+  school_start_time: string;
+  breaks: ScheduleBreakConfig[];
+  recalculateExisting?: boolean;
+}): Promise<ScheduleActionResult> {
+  const auth = await verifyServerAdmin();
+  if (!auth.ok) return { ok: false, message: auth.message };
+
+  const jpDuration = Math.round(Number(input.jp_duration_minutes));
+  if (!Number.isInteger(jpDuration) || jpDuration < 10 || jpDuration > 120) {
+    return {
+      ok: false,
+      message: 'Durasi 1 JP wajib diisi antara 10 sampai 120 menit.',
+    };
+  }
+
+  const startMin = timeToMinutes(input.school_start_time);
+  if (startMin === null) {
+    return {
+      ok: false,
+      message: 'Waktu mulai pelajaran tidak valid (gunakan format HH:MM).',
+    };
+  }
+  const schoolStartTime = minutesToTime(startMin);
+
+  // Validasi setiap item istirahat yang diinput
+  for (const br of input.breaks ?? []) {
+    const label = String(br.label ?? '').trim();
+    const bStart = timeToMinutes(br.start_time);
+    const bEnd = timeToMinutes(br.end_time);
+    if (!label) {
+      return {
+        ok: false,
+        message: 'Nama/label setiap waktu istirahat tidak boleh kosong.',
+      };
+    }
+    if (bStart === null || bEnd === null || bEnd <= bStart) {
+      return {
+        ok: false,
+        message: `Jam selesai istirahat "${label}" harus lebih akhir daripada jam mulainya.`,
+      };
+    }
+  }
+
+  const normalizedBreaks = normalizeScheduleBreaks(input.breaks);
+  const supabase = await createClient();
+
+  const { data: existingSetting } = await supabase
+    .from('schedule_settings')
+    .select('id')
+    .limit(1)
+    .maybeSingle();
+
+  const payload = {
+    is_singleton: true,
+    jp_duration_minutes: jpDuration,
+    school_start_time: schoolStartTime,
+    breaks: normalizedBreaks,
+    updated_by: auth.user.id,
+  };
+
+  const { error: saveErr } = existingSetting
+    ? await supabase
+        .from('schedule_settings')
+        .update(payload)
+        .eq('id', existingSetting.id)
+    : await supabase.from('schedule_settings').insert(payload);
+
+  if (saveErr) {
+    return {
+      ok: false,
+      message: `Gagal menyimpan pengaturan durasi jadwal: ${saveErr.message}`,
+    };
+  }
+
+  let updatedCount = 0;
+  let skippedConflicts = 0;
+
+  if (input.recalculateExisting) {
+    const { data: activeRows } = await supabase
+      .from('lesson_schedules')
+      .select(
+        'id, academic_year_id, class_id, teacher_id, day_of_week, start_time, end_time, jp_count, is_active'
+      )
+      .eq('is_active', true)
+      .order('day_of_week', { ascending: true })
+      .order('start_time', { ascending: true });
+
+    const allRows = activeRows ?? [];
+    // Kelompokkan per (academic_year_id, class_id, day_of_week) dan rangkai berurutan dari schoolStartTime
+    const groups = new Map<string, typeof allRows>();
+    for (const r of allRows) {
+      const key = `${r.academic_year_id}|${r.class_id}|${r.day_of_week}`;
+      const list = groups.get(key) ?? [];
+      list.push(r);
+      groups.set(key, list);
+    }
+
+    for (const groupRows of groups.values()) {
+      let nextStart = schoolStartTime;
+      let runningJp = 1;
+      for (const row of groupRows) {
+        const jpCount = Math.max(1, Math.min(12, Number(row.jp_count || 1)));
+        const calc = calculateScheduleTimeWindow({
+          startTime: nextStart,
+          jpCount,
+          jpDurationMinutes: jpDuration,
+          breaks: normalizedBreaks,
+        });
+        if (!calc.ok) {
+          skippedConflicts += 1;
+          continue;
+        }
+        const { error: upErr } = await supabase
+          .from('lesson_schedules')
+          .update({
+            period_number: Math.min(24, runningJp),
+            start_time: calc.effectiveStartTime,
+            end_time: calc.endTime,
+          })
+          .eq('id', row.id);
+
+        if (upErr) {
+          skippedConflicts += 1;
+        } else {
+          updatedCount += 1;
+        }
+        nextStart = calc.endTime;
+        runningJp += jpCount;
+      }
+    }
+  }
+
+  revalidateSchedulePaths();
+
+  if (input.recalculateExisting) {
+    return {
+      ok: true,
+      message:
+        skippedConflicts > 0
+          ? `Pengaturan durasi (${jpDuration} menit/JP) disimpan. ${updatedCount} jadwal diperbarui ulang dan ${skippedConflicts} jadwal dilewati karena berpotensi bentrok guru.`
+          : `Pengaturan durasi (${jpDuration} menit/JP) disimpan dan ${updatedCount} jadwal aktif berhasil dihitung ulang.`,
+    };
+  }
+
+  return {
+    ok: true,
+    message: `Pengaturan jadwal berhasil disimpan (1 JP = ${jpDuration} menit, mulai ${schoolStartTime} WIB).`,
+  };
 }
 
 export async function upsertSubjectAction(input: {
@@ -110,11 +300,10 @@ export async function upsertLessonScheduleAction(input: {
   subject_id: string;
   teacher_id: string;
   day_of_week: number;
-  period_number: number;
+  jp_count: number;
   start_time: string;
-  end_time: string;
   is_active: boolean;
-}): Promise<ScheduleActionResult> {
+}): Promise<ScheduleActionResult & { nextStartTime?: string }> {
   const auth = await verifyServerAdmin();
   if (!auth.ok) return { ok: false, message: auth.message };
 
@@ -132,25 +321,104 @@ export async function upsertLessonScheduleAction(input: {
   }
 
   const day = Number(input.day_of_week);
-  const period = Number(input.period_number);
+  const jpCount = Math.round(Number(input.jp_count));
   if (!Number.isInteger(day) || day < 1 || day > 5) {
     return { ok: false, message: 'Hari belajar hanya Senin sampai Jumat.' };
   }
-  if (!Number.isInteger(period) || period < 1 || period > 12) {
-    return { ok: false, message: 'Jam pelajaran harus antara jam ke-1 hingga ke-12.' };
+  if (!Number.isInteger(jpCount) || jpCount < 1 || jpCount > 12) {
+    return { ok: false, message: 'Jumlah JP wajib antara 1 hingga 12 JP.' };
   }
 
-  const startTime = normalizeScheduleTime(input.start_time);
-  const endTime = normalizeScheduleTime(input.end_time);
-  if (!startTime || !endTime) {
-    return { ok: false, message: 'Format jam mulai/selesai wajib HH:MM.' };
+  const rawStart = normalizeScheduleTime(input.start_time);
+  if (!rawStart) {
+    return { ok: false, message: 'Format jam mulai wajib HH:MM.' };
   }
-  if (endTime <= startTime) {
-    return {
-      ok: false,
-      message: 'Jam selesai harus lebih akhir daripada jam mulai.',
-    };
+
+  const [settings, existingData] = await Promise.all([
+    fetchActiveScheduleSettings(),
+    (async () => {
+      const supabase = await createClient();
+      const [{ data: existingScheds }, { data: staffRows }] = await Promise.all([
+        supabase
+          .from('lesson_schedules')
+          .select(
+            'id, academic_year_id, class_id, teacher_id, day_of_week, start_time, end_time, jp_count, is_active, classes(class_name), subjects(subject_name)'
+          )
+          .eq('academic_year_id', input.academic_year_id)
+          .eq('day_of_week', day)
+          .eq('is_active', true),
+        supabase.rpc('list_active_staff_names'),
+      ]);
+      return {
+        existingScheds: (existingScheds ?? []) as JoinedConflictRow[],
+        staffMap: new Map(
+          ((staffRows ?? []) as Array<{ id: string; full_name: string }>).map(
+            (s) => [s.id, s.full_name]
+          )
+        ),
+      };
+    })(),
+  ]);
+
+  const calc = calculateScheduleTimeWindow({
+    startTime: rawStart,
+    jpCount,
+    jpDurationMinutes: settings.jp_duration_minutes,
+    breaks: settings.breaks,
+  });
+
+  if (!calc.ok) {
+    return { ok: false, message: calc.message };
   }
+
+  const comparables: ConflictScheduleComparable[] =
+    existingData.existingScheds.map((row) => {
+      const cls = Array.isArray(row.classes) ? row.classes[0] : row.classes;
+      const sub = Array.isArray(row.subjects) ? row.subjects[0] : row.subjects;
+      return {
+        id: row.id,
+        academic_year_id: row.academic_year_id,
+        class_id: row.class_id,
+        class_name: cls?.class_name ?? '—',
+        subject_name: sub?.subject_name ?? 'Mata Pelajaran lain',
+        teacher_id: row.teacher_id,
+        teacher_name: existingData.staffMap.get(row.teacher_id) ?? 'Guru',
+        day_of_week: row.day_of_week,
+        start_time: row.start_time,
+        end_time: row.end_time,
+        is_active: row.is_active,
+      };
+    });
+
+  if (input.is_active) {
+    const conflictMsg = detectScheduleConflict({
+      academicYearId: input.academic_year_id,
+      classId: input.class_id,
+      teacherId: input.teacher_id,
+      dayOfWeek: day,
+      startTime: calc.effectiveStartTime,
+      endTime: calc.endTime,
+      existingSchedules: comparables,
+      ignoreScheduleId: input.id,
+    });
+
+    if (conflictMsg) {
+      return { ok: false, message: conflictMsg };
+    }
+  }
+
+  const periodNumber = computeStartingPeriodNumber({
+    startTime: calc.effectiveStartTime,
+    existingClassDaySchedules: existingData.existingScheds
+      .filter((r) => r.class_id === input.class_id)
+      .map((r) => ({
+        id: r.id,
+        start_time: r.start_time,
+        jp_count: Number(r.jp_count || 1),
+        is_active: r.is_active,
+      })),
+    ignoreScheduleId: input.id,
+  });
 
   const supabase = await createClient();
 
@@ -166,9 +434,10 @@ export async function upsertLessonScheduleAction(input: {
         subject_id: input.subject_id,
         teacher_id: input.teacher_id,
         day_of_week: day,
-        period_number: period,
-        start_time: startTime,
-        end_time: endTime,
+        period_number: periodNumber,
+        jp_count: jpCount,
+        start_time: calc.effectiveStartTime,
+        end_time: calc.endTime,
         is_active: Boolean(input.is_active),
       })
       .eq('id', input.id);
@@ -176,14 +445,16 @@ export async function upsertLessonScheduleAction(input: {
     if (error) {
       return {
         ok: false,
-        message: error.message.includes('idx_lesson_schedules_active_slot')
-          ? 'Slot jadwal aktif pada kelas, hari, dan jam pelajaran tersebut sudah terisi.'
-          : `Gagal memperbarui jadwal: ${error.message}`,
+        message: `Gagal memperbarui jadwal: ${error.message}`,
       };
     }
 
     revalidateSchedulePaths();
-    return { ok: true, message: 'Jadwal pelajaran berhasil diperbarui.' };
+    return {
+      ok: true,
+      message: `Jadwal diperbarui (${jpCount} JP: ${calc.effectiveStartTime}–${calc.endTime} WIB).`,
+      nextStartTime: calc.endTime,
+    };
   }
 
   const { error } = await supabase.from('lesson_schedules').insert({
@@ -192,105 +463,25 @@ export async function upsertLessonScheduleAction(input: {
     subject_id: input.subject_id,
     teacher_id: input.teacher_id,
     day_of_week: day,
-    period_number: period,
-    start_time: startTime,
-    end_time: endTime,
+    period_number: periodNumber,
+    jp_count: jpCount,
+    start_time: calc.effectiveStartTime,
+    end_time: calc.endTime,
     is_active: Boolean(input.is_active),
   });
 
   if (error) {
     return {
       ok: false,
-      message: error.message.includes('idx_lesson_schedules_active_slot')
-        ? 'Slot jadwal aktif pada kelas, hari, dan jam pelajaran tersebut sudah terisi.'
-        : `Gagal menambahkan jadwal: ${error.message}`,
-    };
-  }
-
-  revalidateSchedulePaths();
-  return { ok: true, message: 'Jadwal pelajaran baru berhasil ditambahkan.' };
-}
-
-export async function batchCreateLessonSchedulesAction(input: {
-  academic_year_id: string;
-  class_ids: string[];
-  subject_id: string;
-  teacher_id: string;
-  day_of_week: number;
-  period_number: number;
-  start_time: string;
-  end_time: string;
-  is_active: boolean;
-}): Promise<ScheduleActionResult> {
-  const auth = await verifyServerAdmin();
-  if (!auth.ok) return { ok: false, message: auth.message };
-
-  const cleanClassIds = Array.from(
-    new Set((input.class_ids ?? []).map((id) => id.trim()).filter((id) => isValidUuid(id)))
-  );
-
-  if (
-    !isValidUuid(input.academic_year_id) ||
-    cleanClassIds.length === 0 ||
-    !isValidUuid(input.subject_id) ||
-    !isValidUuid(input.teacher_id)
-  ) {
-    return {
-      ok: false,
-      message:
-        'Tahun pelajaran, minimal satu kelas, mata pelajaran, dan guru pengampu wajib dipilih.',
-    };
-  }
-
-  const day = Number(input.day_of_week);
-  const period = Number(input.period_number);
-  if (!Number.isInteger(day) || day < 1 || day > 5) {
-    return { ok: false, message: 'Hari belajar hanya Senin sampai Jumat.' };
-  }
-  if (!Number.isInteger(period) || period < 1 || period > 12) {
-    return { ok: false, message: 'Jam pelajaran harus antara jam ke-1 hingga ke-12.' };
-  }
-
-  const startTime = normalizeScheduleTime(input.start_time);
-  const endTime = normalizeScheduleTime(input.end_time);
-  if (!startTime || !endTime || endTime <= startTime) {
-    return {
-      ok: false,
-      message: 'Format jam mulai/selesai wajib HH:MM dan jam selesai lebih akhir.',
-    };
-  }
-
-  const supabase = await createClient();
-  const { error } = await supabase.from('lesson_schedules').insert(
-    cleanClassIds.map((cid) => ({
-      academic_year_id: input.academic_year_id,
-      class_id: cid,
-      subject_id: input.subject_id,
-      teacher_id: input.teacher_id,
-      day_of_week: day,
-      period_number: period,
-      start_time: startTime,
-      end_time: endTime,
-      is_active: Boolean(input.is_active),
-    }))
-  );
-
-  if (error) {
-    return {
-      ok: false,
-      message: error.message.includes('idx_lesson_schedules_active_slot')
-        ? 'Salah satu kelas yang dipilih sudah memiliki jadwal aktif pada hari dan jam pelajaran tersebut.'
-        : `Gagal menyimpan jadwal: ${error.message}`,
+      message: `Gagal menambahkan jadwal: ${error.message}`,
     };
   }
 
   revalidateSchedulePaths();
   return {
     ok: true,
-    message:
-      cleanClassIds.length === 1
-        ? 'Jadwal pelajaran baru berhasil ditambahkan.'
-        : `${cleanClassIds.length} jadwal pelajaran berhasil ditambahkan sekaligus.`,
+    message: `Jadwal ditambahkan (${jpCount} JP: ${calc.effectiveStartTime}–${calc.endTime} WIB).`,
+    nextStartTime: calc.endTime,
   };
 }
 
@@ -314,9 +505,7 @@ export async function toggleScheduleActiveAction(
   if (error) {
     return {
       ok: false,
-      message: error.message.includes('idx_lesson_schedules_active_slot')
-        ? 'Tidak dapat mengaktifkan kembali karena slot kelas/hari/jam ini sudah dipakai jadwal aktif lain.'
-        : `Gagal mengubah status jadwal: ${error.message}`,
+      message: `Gagal mengubah status jadwal: ${error.message}`,
     };
   }
 

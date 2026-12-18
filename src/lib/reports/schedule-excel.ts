@@ -1,6 +1,11 @@
 import type * as ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 import { KOP_SURAT_DATA, loadKopEmblem } from '@/lib/reports/kop-surat';
+import {
+  calculateScheduleTimeWindow,
+  DEFAULT_SCHEDULE_SETTINGS,
+  type ScheduleSettingsView,
+} from '@/lib/schedules/time-calculator';
 import { formatTimeShort } from '@/lib/utils/date';
 
 export interface ScheduleTemplateReferences {
@@ -9,12 +14,14 @@ export interface ScheduleTemplateReferences {
   classes: Array<{ class_name: string }>;
   subjects: Array<{ subject_code: string; subject_name: string }>;
   teachers: Array<{ full_name: string; role: string }>;
+  settings?: ScheduleSettingsView;
 }
 
 export interface ScheduleExportItem {
   academicYearName: string;
   dayLabel: string;
   periodNumber: number;
+  jpCount?: number;
   startTime: string;
   endTime: string;
   className: string;
@@ -26,31 +33,52 @@ export interface ScheduleExportItem {
 
 /**
  * Mengunduh Template Excel resmi untuk Impor Jadwal Pelajaran (Senin–Jumat).
- * Contoh dirancang agar mendukung 1 guru mengajar seluruh kelas (7A–9B) dan mengampu beberapa mapel.
+ * Menggunakan Jumlah JP dan Jam Mulai agar Jam Selesai otomatis dihitung sesuai durasi & istirahat,
+ * serta mencontohkan jadwal non-bentrok untuk 1 guru lintas kelas & multi-mapel.
  */
 export function downloadScheduleImportTemplate(
   refs: ScheduleTemplateReferences
 ): void {
   const wb = XLSX.utils.book_new();
   const sampleYear = refs.activeYearName || '2026/2027';
+  const settings = refs.settings ?? DEFAULT_SCHEDULE_SETTINGS;
+  const jpDuration = settings.jp_duration_minutes || 35;
+  const firstStart = settings.school_start_time || '07:00';
+
   const clsList =
     refs.classes.length > 0
       ? refs.classes.map((c) => c.class_name)
       : ['7A', '7B', '8A', '8B', '9A', '9B'];
   const sampleTeacher1 = refs.teachers[0]?.full_name ?? 'Ahmad Suryana, S.Pd';
   const sampleTeacher2 = refs.teachers[1]?.full_name ?? sampleTeacher1;
-  const sampleSub1Code = refs.subjects[0]?.subject_code ?? 'MTK';
-  const sampleSub1Name = refs.subjects[0]?.subject_name ?? 'Matematika';
-  const sampleSub2Code = refs.subjects[1]?.subject_code ?? 'INF';
-  const sampleSub2Name = refs.subjects[1]?.subject_name ?? 'Informatika';
+  const sampleSub1Code = refs.subjects[0]?.subject_code ?? 'IPS';
+  const sampleSub1Name = refs.subjects[0]?.subject_name ?? 'Ilmu Pengetahuan Sosial';
+  const sampleSub2Code = refs.subjects[1]?.subject_code ?? 'MTK';
+  const sampleSub2Name = refs.subjects[1]?.subject_name ?? 'Matematika';
+
+  const slot1 = calculateScheduleTimeWindow({
+    startTime: firstStart,
+    jpCount: 2,
+    jpDurationMinutes: jpDuration,
+    breaks: settings.breaks,
+  });
+  const slot1End = slot1.ok ? slot1.endTime : '08:10';
+
+  const slot2 = calculateScheduleTimeWindow({
+    startTime: slot1End,
+    jpCount: 2,
+    jpDurationMinutes: jpDuration,
+    breaks: settings.breaks,
+  });
+  const slot2End = slot2.ok ? slot2.endTime : '09:40';
 
   const days = ['Senin', 'Selasa', 'Rabu'];
   const sampleRows: Array<Array<string | number>> = [
     [
       'Tahun Pelajaran',
       'Hari',
-      'Jam Ke',
       'Jam Mulai',
+      'Jumlah JP',
       'Jam Selesai',
       'Kelas',
       'Kode Mapel',
@@ -60,17 +88,17 @@ export function downloadScheduleImportTemplate(
     ],
   ];
 
-  // Contoh 1 guru mengajar mapel pertama di seluruh kelas (7A..9B)
+  // Contoh 1 guru mengajar mapel pertama di seluruh kelas tanpa bentrok jam mengajar
   clsList.forEach((clsName, idx) => {
     const day = days[Math.floor(idx / 2) % days.length];
-    const jp = (idx % 2) + 1;
-    const start = jp === 1 ? '07:00' : '07:40';
-    const end = jp === 1 ? '07:40' : '08:20';
+    const isFirstSlot = idx % 2 === 0;
+    const start = isFirstSlot ? firstStart : slot1End;
+    const end = isFirstSlot ? slot1End : slot2End;
     sampleRows.push([
       sampleYear,
       day,
-      jp,
       start,
+      2,
       end,
       clsName,
       sampleSub1Code,
@@ -80,13 +108,13 @@ export function downloadScheduleImportTemplate(
     ]);
   });
 
-  // Contoh guru yang sama juga mengampu mata pelajaran kedua di kelas berbeda
+  // Contoh guru yang sama mengampu mapel kedua pada hari berbeda dan guru kedua di kelas lain
   sampleRows.push([
     sampleYear,
     'Kamis',
-    1,
-    '07:00',
-    '07:40',
+    firstStart,
+    2,
+    slot1End,
     clsList[0] ?? '7A',
     sampleSub2Code,
     sampleSub2Name,
@@ -96,21 +124,21 @@ export function downloadScheduleImportTemplate(
   sampleRows.push([
     sampleYear,
     'Kamis',
+    firstStart,
     2,
-    '07:40',
-    '08:20',
+    slot1End,
     clsList[1] ?? clsList[0] ?? '7B',
     sampleSub2Code,
     sampleSub2Name,
-    sampleTeacher2,
+    sampleTeacher2 === sampleTeacher1 ? 'Guru Kedua' : sampleTeacher2,
     'Aktif',
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet(sampleRows);
 
-  // Format kolom Tahun, Jam Mulai, dan Jam Selesai sebagai teks agar format HH:MM tidak berubah
+  // Format kolom Tahun, Jam Mulai, dan Jam Selesai sebagai teks agar HH:MM tidak berubah
   for (let row = 2; row <= 501; row += 1) {
-    for (const col of ['A', 'D', 'E'] as const) {
+    for (const col of ['A', 'C', 'E'] as const) {
       const ref = `${col}${row}`;
       if (!ws[ref]) {
         ws[ref] = { t: 's', v: '', z: '@' };
@@ -124,10 +152,10 @@ export function downloadScheduleImportTemplate(
   ws['!cols'] = [
     { wch: 18 },
     { wch: 11 },
-    { wch: 9 },
     { wch: 12 },
+    { wch: 11 },
     { wch: 12 },
-    { wch: 16 },
+    { wch: 14 },
     { wch: 14 },
     { wch: 28 },
     { wch: 30 },
@@ -135,6 +163,13 @@ export function downloadScheduleImportTemplate(
   ];
 
   XLSX.utils.book_append_sheet(wb, ws, 'Jadwal_Pelajaran');
+
+  const breakSummary =
+    settings.breaks.length > 0
+      ? settings.breaks
+          .map((b) => `${b.label} (${b.start_time}–${b.end_time})`)
+          .join(', ')
+      : 'Belum ada istirahat';
 
   const refRows: Array<[string, string, string]> = [
     ['Kolom Template', 'Wajib', 'Ketentuan Pengisian'],
@@ -144,22 +179,31 @@ export function downloadScheduleImportTemplate(
       'Kosongkan untuk memakai Tahun Pelajaran aktif, atau tulis persis sesuai daftar di bawah.',
     ],
     ['Hari', 'Ya', 'Isi salah satu: Senin, Selasa, Rabu, Kamis, atau Jumat.'],
-    ['Jam Ke', 'Ya', 'Angka jam pelajaran ke-1 sampai 12.'],
-    ['Jam Mulai & Jam Selesai', 'Ya', 'Format 24 jam HH:MM (contoh 07:00 dan 07:40).'],
+    ['Jam Mulai', 'Ya', `Format 24 jam HH:MM (mulai default: ${firstStart}).`],
+    [
+      'Jumlah JP',
+      'Ya',
+      `Angka 1–12. Pengaturan saat ini: 1 JP = ${jpDuration} menit.`,
+    ],
+    [
+      'Jam Selesai',
+      'Opsional',
+      `Boleh dikosongkan agar sistem otomatis menghitung dari Jam Mulai + Jumlah JP serta melewati waktu istirahat (${breakSummary}).`,
+    ],
     [
       'Kelas',
       'Ya',
-      'Tulis nama kelas (mis. 7A), atau pisah koma (mis. 7A, 7B) / tulis SEMUA jika jadwal berlaku serentak untuk seluruh kelas pada jam yang sama.',
+      'Tulis satu nama kelas per baris (mis. 7A). Sistem menolak jadwal bentrok untuk guru atau kelas yang sama pada jam yang sama.',
     ],
     [
       'Kode Mapel & Nama Mata Pelajaran',
       'Ya',
-      'Satu guru boleh mengampu beberapa mata pelajaran berbeda (tulis di baris masing-masing). Mapel baru otomatis dibuat saat impor.',
+      'Satu guru boleh mengampu beberapa mata pelajaran berbeda pada jadwal yang tidak bentrok.',
     ],
     [
       'Nama Guru Pengampu',
       'Ya',
-      'Satu guru dapat mengajar di seluruh kelas (7A–9B). Tulis nama guru persis sesuai daftar staf di bawah.',
+      'Satu guru dapat mengajar di seluruh kelas (7A–9B) pada jam yang berbeda. Tulis nama persis sesuai daftar staf di bawah.',
     ],
     ['Status', 'Opsional', 'Isi Aktif atau Nonaktif (default Aktif).'],
     ['', '', ''],
@@ -191,7 +235,7 @@ export function downloadScheduleImportTemplate(
   }
 
   const refWs = XLSX.utils.aoa_to_sheet(refRows);
-  refWs['!cols'] = [{ wch: 36 }, { wch: 24 }, { wch: 68 }];
+  refWs['!cols'] = [{ wch: 36 }, { wch: 24 }, { wch: 76 }];
   XLSX.utils.book_append_sheet(wb, refWs, 'Referensi_Sistem');
 
   XLSX.writeFile(wb, 'Template_Jadwal_Pelajaran_SIPAS.xlsx');
@@ -280,7 +324,7 @@ export async function exportSchedulesToExcel(params: {
   const headers = [
     'Tahun Pelajaran',
     'Hari',
-    'Jam Ke',
+    'Jumlah JP',
     'Jam Mulai',
     'Jam Selesai',
     'Kelas',
@@ -309,7 +353,7 @@ export async function exportSchedulesToExcel(params: {
     const vals = [
       item.academicYearName,
       item.dayLabel,
-      item.periodNumber,
+      `${item.jpCount ?? 1} JP`,
       formatTimeShort(item.startTime),
       formatTimeShort(item.endTime),
       item.className,
@@ -346,7 +390,7 @@ export async function exportSchedulesToExcel(params: {
   ws.columns = [
     { width: 17 },
     { width: 11 },
-    { width: 9 },
+    { width: 11 },
     { width: 11 },
     { width: 11 },
     { width: 9 },

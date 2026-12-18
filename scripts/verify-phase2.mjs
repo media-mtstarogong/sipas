@@ -193,28 +193,33 @@ async function main() {
     assert(!subErr && createdSubs?.length === 2, `Gagal buat mapel: ${subErr?.message}`);
     createdSubs.forEach((s) => createdSubjectIds.push(s.id));
 
-    // Satu guru mengajar Mapel 1 di SELURUH kelas pada JP 11, dan Mapel 2 di 7A pada JP 12
+    // Satu guru mengajar Mapel 1 di SELURUH kelas dengan jam berurutan (tanpa bentrok) + Mapel 2 di 7A
+    const minToHHMM = (min) =>
+      `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
     const schedulePayloads = [
-      ...classes.map((c) => ({
-        academic_year_id: activeYear.id,
-        class_id: c.id,
-        subject_id: createdSubjectIds[0],
-        teacher_id: guruUser.id,
-        day_of_week: 1,
-        period_number: 11,
-        start_time: '15:00',
-        end_time: '15:30',
-        is_active: true,
-      })),
+      ...classes.map((c, idx) => {
+        const slotStart = 15 * 60 + idx * 15;
+        return {
+          academic_year_id: activeYear.id,
+          class_id: c.id,
+          subject_id: createdSubjectIds[0],
+          teacher_id: guruUser.id,
+          day_of_week: 1,
+          period_number: 11 + idx,
+          start_time: minToHHMM(slotStart),
+          end_time: minToHHMM(slotStart + 15),
+          is_active: true,
+        };
+      }),
       {
         academic_year_id: activeYear.id,
         class_id: testClass7A.id,
         subject_id: createdSubjectIds[1],
         teacher_id: guruUser.id,
         day_of_week: 1,
-        period_number: 12,
-        start_time: '15:35',
-        end_time: '16:05',
+        period_number: 11 + classes.length,
+        start_time: minToHHMM(15 * 60 + classes.length * 15),
+        end_time: minToHHMM(15 * 60 + (classes.length + 1) * 15),
         is_active: true,
       },
     ];
@@ -222,7 +227,7 @@ async function main() {
     const { data: createdScheds, error: schErr } = await adminUser.client
       .from('lesson_schedules')
       .insert(schedulePayloads)
-      .select('id, class_id, period_number');
+      .select('id, class_id, period_number, start_time, end_time');
     assert(!schErr && createdScheds?.length === classes.length + 1, `Gagal insert jadwal multi-kelas/mapel: ${schErr?.message}`);
     createdScheds.forEach((s) => createdScheduleIds.push(s.id));
 
@@ -230,8 +235,54 @@ async function main() {
       (s) => s.class_id === testClass7A.id && s.period_number === 11
     );
     const sched7AJp12 = createdScheds.find(
-      (s) => s.class_id === testClass7A.id && s.period_number === 12
+      (s) => s.class_id === testClass7A.id && s.period_number === 11 + classes.length
     );
+
+    // Jika migrasi 0013 (schedule_settings & anti-bentrok) sudah dijalankan, uji trigger anti-bentrok kelas & guru
+    const { error: settingsProbeErr } = await guruUser.client
+      .from('schedule_settings')
+      .select('jp_duration_minutes, school_start_time')
+      .limit(1);
+    if (!settingsProbeErr) {
+      const altClass = classes.find((c) => c.id !== testClass7A.id) ?? testClass7A;
+      const teacherOverlapAttempt = await adminUser.client
+        .from('lesson_schedules')
+        .insert({
+          academic_year_id: activeYear.id,
+          class_id: altClass.id,
+          subject_id: createdSubjectIds[1],
+          teacher_id: guruUser.id,
+          day_of_week: 1,
+          period_number: 20,
+          jp_count: 1,
+          start_time: String(sched7AJp11.start_time).slice(0, 5),
+          end_time: String(sched7AJp11.end_time).slice(0, 5),
+          is_active: true,
+        });
+      assert(
+        Boolean(teacherOverlapAttempt.error),
+        'Trigger anti-bentrok wajib menolak 1 guru mengajar 2 kelas pada jam yang sama.'
+      );
+
+      const classOverlapAttempt = await adminUser.client
+        .from('lesson_schedules')
+        .insert({
+          academic_year_id: activeYear.id,
+          class_id: testClass7A.id,
+          subject_id: createdSubjectIds[1],
+          teacher_id: subTeacherUser.id,
+          day_of_week: 1,
+          period_number: 21,
+          jp_count: 1,
+          start_time: String(sched7AJp11.start_time).slice(0, 5),
+          end_time: String(sched7AJp11.end_time).slice(0, 5),
+          is_active: true,
+        });
+      assert(
+        Boolean(classOverlapAttempt.error),
+        'Trigger anti-bentrok wajib menolak 2 jadwal bentrok pada kelas yang sama.'
+      );
+    }
 
     // Siswa uji sementara di kelas 7A
     const { data: testStudent, error: stErr } = await adminUser.client
@@ -327,9 +378,9 @@ async function main() {
         subject_id: createdSubjectIds[1],
         scheduled_teacher_id: guruUser.id,
         attendance_date: testDate,
-        period_number: 12,
-        start_time: '15:35',
-        end_time: '16:05',
+        period_number: sched7AJp12.period_number,
+        start_time: sched7AJp12.start_time,
+        end_time: sched7AJp12.end_time,
         created_by: guruUser.id,
         taken_by: guruUser.id,
         is_substitute: false,
@@ -349,9 +400,9 @@ async function main() {
         subject_id: createdSubjectIds[0],
         scheduled_teacher_id: guruUser.id,
         attendance_date: testDate,
-        period_number: 11,
-        start_time: '15:00',
-        end_time: '15:30',
+        period_number: sched7AJp11.period_number,
+        start_time: sched7AJp11.start_time,
+        end_time: sched7AJp11.end_time,
         created_by: subTeacherUser.id,
         taken_by: subTeacherUser.id,
         is_substitute: true,

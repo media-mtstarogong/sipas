@@ -6,6 +6,7 @@ import {
   type ScheduleStaffOption,
 } from '@/components/schedules/ScheduleManagement';
 import { requireStaffServerAuth } from '@/lib/auth/session';
+import { normalizeScheduleSettings } from '@/lib/schedules/time-calculator';
 import { createClient } from '@/lib/supabase/server';
 import {
   formatJakartaDateTime,
@@ -37,6 +38,7 @@ interface JoinedScheduleRow {
   teacher_id: string;
   day_of_week: 1 | 2 | 3 | 4 | 5;
   period_number: number;
+  jp_count: number | null;
   start_time: string;
   end_time: string;
   is_active: boolean;
@@ -66,6 +68,7 @@ async function ScheduleContent() {
     { data: staffRows },
     { data: piketRows },
     { data: scheduleRows },
+    { data: settingsRow },
   ] = await Promise.all([
     supabase
       .from('academic_years')
@@ -88,11 +91,19 @@ async function ScheduleContent() {
     supabase
       .from('lesson_schedules')
       .select(
-        'id, academic_year_id, class_id, subject_id, teacher_id, day_of_week, period_number, start_time, end_time, is_active, academic_years(year_name), classes(class_name), subjects(subject_code, subject_name)'
+        'id, academic_year_id, class_id, subject_id, teacher_id, day_of_week, period_number, jp_count, start_time, end_time, is_active, academic_years(year_name), classes(class_name), subjects(subject_code, subject_name)'
       )
       .order('day_of_week', { ascending: true })
+      .order('start_time', { ascending: true })
       .order('period_number', { ascending: true }),
+    supabase
+      .from('schedule_settings')
+      .select('id, jp_duration_minutes, school_start_time, breaks')
+      .limit(1)
+      .maybeSingle(),
   ]);
+
+  const scheduleSettings = normalizeScheduleSettings(settingsRow);
 
   const piketDaysByTeacher = new Map<string, number[]>();
   for (const p of piketRows ?? []) {
@@ -133,6 +144,7 @@ async function ScheduleContent() {
       teacher_name: staffNameMap.get(r.teacher_id) ?? 'Guru',
       day_of_week: r.day_of_week,
       period_number: r.period_number,
+      jp_count: Math.max(1, Number(r.jp_count || 1)),
       start_time: r.start_time,
       end_time: r.end_time,
       is_active: r.is_active,
@@ -153,6 +165,7 @@ async function ScheduleContent() {
       subjects={subjects ?? []}
       staffList={staffList}
       schedules={schedules}
+      initialSettings={scheduleSettings}
     />
   );
 }
